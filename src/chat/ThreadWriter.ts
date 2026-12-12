@@ -1079,10 +1079,11 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
             onSome: (anchor) => Effect.orDie(anchors.record({ threadId: fork.to, messageIds: [messageId], anchor }))
           })), { discard: true })
 
-      const persistentSource = (threadId: ThreadId.ThreadId) =>
-        isGhost(threadId)
-          ? Effect.fail(new ProtocolError.ThreadIsGhost({ threadId }))
-          : Effect.map(createdThread(threadId), (state) => ({ state, sourceId: Schema.decodeSync(ThreadId.PersistentThreadId)(threadId) }))
+      const persistentSource = Effect.fnUntraced(function*(threadId: ThreadId.ThreadId) {
+        if (isGhost(threadId)) return yield* new ProtocolError.ThreadIsGhost({ threadId })
+
+        return { state: yield* createdThread(threadId), sourceId: Schema.decodeSync(ThreadId.PersistentThreadId)(threadId) }
+      })
 
       const fork = Effect.fn("ThreadWriter.fork")(function*(command: Fork) {
         const { state: source, sourceId } = yield* persistentSource(command.threadId)

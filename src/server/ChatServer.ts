@@ -29,10 +29,13 @@ const sameSecret = (offered: string, expected: Redacted.Redacted<string>) => {
   return given.length === known.length && timingSafeEqual(given, known)
 }
 
+const queryParam = (request: HttpServerRequest.HttpServerRequest, name: string) =>
+  Option.fromNullishOr(new URL(request.url, "http://assistant").searchParams.get(name))
+
 const offeredToken = (request: HttpServerRequest.HttpServerRequest) =>
   Option.orElse(
     Option.map(decodeBearer(request.headers["authorization"]), ([, token]) => token),
-    () => Option.fromNullishOr(new URL(request.url, "http://assistant").searchParams.get("access_token"))
+    () => queryParam(request, "access_token")
   )
 
 const fileResponse = (file: { readonly mediaType: string; readonly bytes: Uint8Array }, range: string | undefined) =>
@@ -69,7 +72,7 @@ const fileRoute = HttpRouter.add("GET", "/files/:fileId", Effect.gen(function*()
   const files = yield* ChatFiles
   const access = yield* FileAccess
   const fileId = decodeFileId(params["fileId"])
-  const token = new URL(request.url, "http://assistant").searchParams.get("token") ?? ""
+  const token = Option.getOrElse(queryParam(request, "token"), () => "")
 
   if (Option.isNone(fileId)) return notFound
   if (!(yield* access.allows({ fileId: fileId.value, token }))) return unauthorized

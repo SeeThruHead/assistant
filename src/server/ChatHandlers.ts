@@ -18,7 +18,9 @@ const serverInfo = { ...ChatServerInfo, limits: { maxUploadBytes, chunkSize } }
 
 const settingsDescriptor: typeof Settings.SettingsDescriptor.Type = { fields: [], presets: [] }
 
-const claude = { _tag: "Provider", name: "anthropic", retention: { _tag: "Unknown" }, trainsOnData: false } as const
+const anthropicProcessing = { _tag: "Provider", name: "anthropic", retention: { _tag: "Unknown" }, trainsOnData: false } as const
+
+const unmeasuredPreflight = { inputTokens: 0, contextWindow: 200_000, processing: anthropicProcessing, manifest: [] }
 
 const appRefused = (reason: ProtocolError.McpAppRefused["reason"]) => new ProtocolError.McpAppRefused({ reason })
 
@@ -79,7 +81,7 @@ export const ChatHandlers = Rpcs.ChatRpcs.toLayer(Effect.gen(function*() {
     mcpAppCall: (command) => writer.mcpAppCall({ ...command, caller: owner }),
     subscribe: follow,
     snapshot: ({ threadId }) => liveThread(threadId),
-    preflight: ({ threadId }) => Effect.as(liveThread(threadId), { inputTokens: 0, contextWindow: 200_000, processing: claude, manifest: [] }),
+    preflight: ({ threadId }) => Effect.as(liveThread(threadId), unmeasuredPreflight),
     readResource,
     listAction: (command) => lists.act(command),
     markRead: (command) => lists.markRead(command),

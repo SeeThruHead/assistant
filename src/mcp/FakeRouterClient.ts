@@ -17,12 +17,11 @@ export class FakeRouterClient extends Context.Service<FakeRouterClient, {
     const calls = yield* Ref.make<ReadonlyArray<ToolCall>>([])
 
     const describe = Effect.fnUntraced(function*(tool: { readonly server: string; readonly name: string }) {
-      const known = yield* Ref.get(definitions)
+      const definition = HashMap.get(yield* Ref.get(definitions), routedKey(tool))
 
-      return yield* Option.match(HashMap.get(known, routedKey(tool)), {
-        onNone: () => Effect.fail(new RouterClientError({ operation: "describe_tool", cause: `unknown tool ${routedKey(tool)}` })),
-        onSome: Effect.succeed
-      })
+      if (Option.isNone(definition)) return yield* new RouterClientError({ operation: "describe_tool", cause: `unknown tool ${routedKey(tool)}` })
+
+      return definition.value
     })
 
     const callTool = Effect.fnUntraced(function*(call: ToolCall) {

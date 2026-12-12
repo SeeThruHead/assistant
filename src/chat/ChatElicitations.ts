@@ -87,7 +87,7 @@ export const ChatElicitations = {
       Match.tag("FormSubmitted", ({ values }) =>
         Option.match(decodeContent(values), {
           onNone: () => ElicitationDecision.cases.Cancel.make({}),
-          onSome: (content) => ElicitationDecision.cases.Accept.make({ content: Record.map(content, (value) => typeof value === "object" ? Array.copy(value) : value) })
+          onSome: (content) => ElicitationDecision.cases.Accept.make({ content })
         })),
       Match.tag("Declined", () => ElicitationDecision.cases.Decline.make({})),
       Match.orElse(() => ElicitationDecision.cases.Cancel.make({}))
