@@ -22,6 +22,8 @@ const testConfig = Layer.succeed(
     model: "claude-opus-5-5",
     databaseFile: ":memory:",
     workDirectory: "/nonexistent/work",
+    claudeConfigDirectory: "/nonexistent/claude",
+    ghostHomesDirectory: "/nonexistent/ghosts",
     timeZone: "America/Toronto",
     router: { url: "https://router.test/mcp", token: Redacted.make("router-secret") }
   })

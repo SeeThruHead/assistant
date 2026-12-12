@@ -9,6 +9,8 @@ export class AssistantConfig extends Context.Service<AssistantConfig, {
   readonly model: string
   readonly databaseFile: string
   readonly workDirectory: string
+  readonly claudeConfigDirectory: string
+  readonly ghostHomesDirectory: string
   readonly timeZone: string
   readonly router: {
     readonly url: string
@@ -29,6 +31,10 @@ export class AssistantConfig extends Context.Service<AssistantConfig, {
       const model = yield* Config.NonEmptyString("STH_POCKET_ASSISTANT_MODEL").pipe(Config.withDefault("claude-opus-5-5"))
       const routerUrl = yield* Config.NonEmptyString("STH_MCP_ROUTER_URL").pipe(Config.withDefault("https://mcp.sthloc.vip/mcp"))
       const workDirectory = path.join(stateDirectory, "work")
+      const claudeConfigDirectory = yield* Config.NonEmptyString("CLAUDE_CONFIG_DIR").pipe(
+        Config.withDefault(path.join(home, ".claude"))
+      )
+      const memoryDirectory = yield* Config.NonEmptyString("XDG_RUNTIME_DIR").pipe(Config.withDefault("/dev/shm"))
 
       yield* fs.makeDirectory(workDirectory, { recursive: true })
 
@@ -44,6 +50,8 @@ export class AssistantConfig extends Context.Service<AssistantConfig, {
         model,
         databaseFile: path.join(stateDirectory, "assistant.sqlite"),
         workDirectory,
+        claudeConfigDirectory,
+        ghostHomesDirectory: path.join(memoryDirectory, "assistant-ghosts"),
         timeZone: "America/Toronto",
         router: { url: routerUrl, token }
       })
