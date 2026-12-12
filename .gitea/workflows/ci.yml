@@ -1,0 +1,20 @@
+name: assistant
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: assistant-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: sthdev
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        run: bun install --frozen-lockfile
+      - name: Typecheck
+        run: heavy bun run typecheck
+      - name: Test
+        run: heavy bun run test

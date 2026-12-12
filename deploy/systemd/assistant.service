@@ -1,10 +1,10 @@
 [Unit]
-Description=sth-pocket assistant: the Claude Agent SDK assistant, connected to the pocket server as the agent assistant
+Description=assistant: the Claude Agent SDK assistant, connected to the pocket server as the agent assistant
 After=sth-pocket-server.service network-online.target
 Wants=sth-pocket-server.service network-online.target
 
 [Service]
-WorkingDirectory=@REPO@/apps/assistant
+WorkingDirectory=@REPO@
 ExecStart=%h/.proto/shims/bun run src/main.ts
 Environment=PATH=%h/.proto/shims:%h/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin
 Environment=STH_POCKET_ASSISTANT_HOME=%h/.local/share/sth-pocket/assistant

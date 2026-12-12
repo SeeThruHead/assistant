@@ -1,9 +1,10 @@
-# sth-pocket assistant
+# assistant
 
 Shane's always-on personal assistant: a long-running Effect v4 service around the Claude Agent SDK
 (`claude-opus-5-5`). It answers turns in conversations and streams back answer parts (text deltas, tool-call
 start and finish, views). sth-pocket on the phone is its face, reached through the pocket server
-(`apps/server`) as the agent `assistant`.
+(sth-pocket's `apps/server`) as the agent `assistant`. The protocol comes from `@sth-pocket/protocol` on the
+Gitea npm registry (`.npmrc`).
 
 ## Run it
 
@@ -38,7 +39,7 @@ can be changed with `STH_POCKET_ASSISTANT_MODEL`, the router with `STH_MCP_ROUTE
 - Tools: the whole sth-mcp router as one Streamable HTTP MCP server (MuninnDB memory is its `muninn` server,
   vault `home`); code mode with the SDK's Bash, Read, Write, Edit, Glob and Grep inside a bubblewrap sandbox
   in `work/`; and `show_view`, an in-process MCP tool whose input is the protocol's view tree
-  (`ViewTree.View` from `packages/protocol`). `show_view` calls become `ViewShown` parts.
+  (`ViewTree.View` from `@sth-pocket/protocol`). `show_view` calls become `ViewShown` parts.
 - Settings, CLAUDE.md files and hooks on the machine are not loaded (`settingSources: []`), only the MCP
   servers given here (`strictMcpConfig`), and anything not on the allow list is refused (`dontAsk`).
 - `Schedules` runs proactive jobs on Effect `Schedule.cron`; the example is a morning brief at 07:30
@@ -69,11 +70,12 @@ service has to run as the user who is logged in to Claude Code, and it stops ans
 expires or is logged out. Switching to an API key later means setting `ANTHROPIC_API_KEY` in the unit's
 environment (from OpenBao), nothing else.
 
-It runs as the systemd user unit `sth-pocket-assistant.service` beside `sth-pocket-server.service`
-(`deploy/systemd/`), both installed by `scripts/install-services.sh`: restart on failure, logs in the journal
-(`journalctl --user -u sth-pocket-assistant -f`), state under `~/.local/share/sth-pocket/`. The install script
-mints the agent token into `~/.config/sth-pocket/assistant-token` if it is missing. The units point at the
-checkout the script was run from; rerun it from `~/code/sth-pocket` after a merge.
+It runs as the systemd user unit `assistant.service` beside sth-pocket's `sth-pocket-server.service`
+(`deploy/systemd/`), installed by `scripts/install-services.sh`: restart on failure, logs in the journal
+(`journalctl --user -u assistant -f`), state under `~/.local/share/sth-pocket/assistant/`. The install
+script needs the agent token in `~/.config/sth-pocket/assistant-token` and stops if it is missing; mint it
+on the pocket server. The unit points at the checkout the script was run from; rerun it from
+`~/code/assistant` after a merge.
 
 It also needs:
 
