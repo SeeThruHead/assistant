@@ -1,0 +1,24 @@
+{
+  "name": "@sth-pocket/assistant",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "ask": "bun run src/cli/main.ts",
+    "start": "bun run src/main.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "bun --bun vitest run"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.346",
+    "@effect/platform-bun": "4.2.0",
+    "@effect/sql-sqlite-bun": "4.2.0",
+    "effect": "4.2.0",
+    "zod": "^4"
+  },
+  "devDependencies": {
+    "@effect/vitest": "4.2.0",
+    "@types/bun": "1.4.3",
+    "typescript": "5.9.3",
+    "vitest": "^5"
+  }
+}
