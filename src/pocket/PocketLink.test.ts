@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import { AgentRpcs, Conversation, Ids, ViewTree } from "@sth-pocket/protocol"
+import { Activity, AgentRpcs, Conversation, Ids, ViewTree } from "@sth-pocket/protocol"
 import { Array, Deferred, Effect, Fiber, Layer, Redacted, Ref, Stream } from "effect"
 import { RpcTest } from "effect/rpc"
 import { AnswerPart } from "../answer/AnswerPart.ts"
@@ -45,6 +45,14 @@ const decision = Conversation.ToolDecisionDelivery.make({
   }
 })
 
+const activityEnded = Conversation.ActivityEndedDelivery.make({
+  deliveryId: Ids.DeliveryId.make("66666666-6666-4666-8666-666666666666"),
+  activityId: Ids.ActivityId.make("99999999-9999-4999-8999-999999999999"),
+  reason: "dismissed",
+  state: Activity.CountdownState.make({ title: "Leave for the airport", target: sentAt }),
+  endedAt: sentAt
+})
+
 type Seen = {
   readonly asked: ReadonlyArray<{ readonly conversation: string; readonly text: string }>
   readonly opened: ReadonlyArray<typeof AgentRpcs.OutgoingMessage.Type>
@@ -70,7 +78,10 @@ const runDeliveries = (deliveries: ReadonlyArray<Conversation.Delivery>) =>
       OpenMessage: (message) =>
         Ref.update(seen, (now) => ({ ...now, opened: Array.append(now.opened, message) })).pipe(
           Effect.as({ messageId, conversationId, status: "accepted" as const })
-        )
+        ),
+      StartActivity: () => Effect.die("the assistant does not start Live Activities yet"),
+      UpdateActivity: () => Effect.die("the assistant does not update Live Activities yet"),
+      EndActivity: () => Effect.die("the assistant does not end Live Activities yet")
     })
 
     const pocket = Layer.effect(PocketClient, RpcTest.makeClient(AgentRpcs.AgentRpcs)).pipe(Layer.provide(server))
@@ -112,5 +123,14 @@ describe("PocketLink", () => {
       assert.deepStrictEqual(seen.asked.map((asked) => asked.conversation), [conversationId])
       assert.include(seen.asked[0]?.text ?? "", "denied the tool call deploy-1")
       assert.deepStrictEqual(seen.acknowledged, [decision.deliveryId])
+    }))
+
+  it.live("an ended Live Activity is acknowledged without asking the assistant anything", () =>
+    Effect.gen(function*() {
+      const seen = yield* runDeliveries([activityEnded])
+
+      assert.deepStrictEqual(seen.asked, [])
+      assert.deepStrictEqual(seen.opened, [])
+      assert.deepStrictEqual(seen.acknowledged, [activityEnded.deliveryId])
     }))
 })

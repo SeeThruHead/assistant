@@ -142,7 +142,8 @@ export class PocketLink extends Context.Service<PocketLink, {
               conversationId: decision.conversationId,
               threadId,
               prompt: decisionPrompt(decision)
-            })
+            }),
+          activityEnded: ({ activityId, reason }) => Effect.logInfo("A Live Activity ended", { activityId, reason })
         }).pipe(Effect.andThen(pocket.Acknowledge({ agentId: config.agentId, deliveryId: delivery.deliveryId })))
 
       const serve = pocket.Connect({ agentId: config.agentId }).pipe(
