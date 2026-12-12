@@ -1,8 +1,25 @@
-import { Actor, Conversation, Cost, Ids, MessagePart, ProtocolError, Requests, Rpcs, Run, ThreadEvent, ThreadId, ThreadMeta, ThreadState } from "../protocol/index.ts"
+import {
+  Actor,
+  Apps,
+  Conversation,
+  Cost,
+  Ids,
+  MessagePart,
+  ProtocolError,
+  Requests,
+  Rpcs,
+  Run,
+  ThreadEvent,
+  ThreadId,
+  ThreadList,
+  ThreadMeta,
+  ThreadState
+} from "../protocol/index.ts"
 import {
   Array,
   Cause,
   Context,
+  Data,
   DateTime,
   Deferred,
   Effect,
@@ -12,6 +29,7 @@ import {
   Layer,
   Option,
   Record,
+  Redacted,
   Ref,
   Schema,
   Scope,
@@ -22,6 +40,7 @@ import {
 import { SecureRandom } from "effect/crypto"
 import { AgentOptions } from "../agent/AgentOptions.ts"
 import { AssistantConfig } from "../config/AssistantConfig.ts"
+import { RouterClient } from "../mcp/RouterClient.ts"
 import { GhostHomes } from "../session/GhostHomes.ts"
 import { ElicitationDecision, type ElicitationRequest, PermissionDecision, type PermissionRequest } from "../session/SessionRequests.ts"
 import { SessionStart } from "../session/SessionStart.ts"
@@ -31,9 +50,13 @@ import { ThreadEventLog } from "../thread/ThreadEventLog.ts"
 import { type CurrentDefinition, ToolDefinitions } from "../tools/ToolDefinitions.ts"
 import { ToolGrants } from "../tools/ToolGrants.ts"
 import { ToolIdentities } from "../tools/ToolIdentities.ts"
+import { AppParts, type DeliveredContext } from "./AppParts.ts"
+import { ChatElicitations, Elicitation } from "./ChatElicitations.ts"
 import { ChatRequests, type PermissionBody } from "./ChatRequests.ts"
 import { PendingSteers } from "./PendingSteers.ts"
 import { QueueEdits } from "./QueueEdits.ts"
+import { ThreadActions } from "./ThreadActions.ts"
+import { ThreadForks } from "./ThreadForks.ts"
 import { ThreadRecovery } from "./ThreadRecovery.ts"
 import { type Answer, type Caller, type CallerSteer, TurnBodies } from "./TurnBodies.ts"
 import { type TurnEnd, type TurnFrames, TurnTranslator } from "./TurnTranslator.ts"
@@ -63,15 +86,54 @@ type ThreadRuntime = {
   readonly live: Ref.Ref<Option.Option<LiveTurn>>
   readonly steers: Ref.Ref<Record<typeof Ids.ClientMessageId.Type, CallerSteer>>
   readonly heldBySession: Ref.Ref<ReadonlyArray<typeof Ids.ClientMessageId.Type>>
-  readonly waiting: Ref.Ref<HashMap.HashMap<Ids.RequestId, Deferred.Deferred<Requests.RequestResponse>>>
+  readonly waiting: Ref.Ref<HashMap.HashMap<Ids.RequestId, Deferred.Deferred<WaitingAnswer>>>
+  readonly deliveredContext: Ref.Ref<DeliveredContext>
   readonly sessionCost: Ref.Ref<number>
   readonly environment: Record<string, string>
   readonly scope: Scope.Closeable
 }
 
+type WaitingAnswer = Data.TaggedEnum<{
+  Responded: { readonly response: Requests.RequestResponse }
+  SecretGiven: { readonly value: Redacted.Redacted<string> }
+}>
+
+const WaitingAnswer = Data.taggedEnum<WaitingAnswer>()
+
 type TurnProgress = { readonly frames: TurnFrames; readonly ended: Option.Option<TurnEnd> }
 
-type Stop = { readonly commandId: Ids.CommandId; readonly threadId: ThreadId.ThreadId; readonly queue: "hold" | "clear" | "continue"; readonly caller: Caller }
+type Command = { readonly commandId: Ids.CommandId; readonly threadId: ThreadId.ThreadId; readonly caller: Caller }
+
+type Stop = Command & { readonly queue: "hold" | "clear" | "continue" }
+
+type Regenerate = Command & { readonly messageId: Ids.MessageId }
+
+type SelectBranch = Command & { readonly leafId: Ids.MessageId }
+
+type Fork = Command & {
+  readonly atMessageId: Ids.MessageId
+  readonly newThreadId: ThreadId.PersistentThreadId
+  readonly quote?: typeof MessagePart.QuoteRange.Type
+}
+
+type ThreadAction = Command & { readonly action: ThreadList.ThreadAction }
+
+type Respond = {
+  readonly commandId: Ids.CommandId
+  readonly threadId: ThreadId.ThreadId
+  readonly requestId: Ids.RequestId
+  readonly by: Actor.Actor
+}
+
+type ProvideSecret = Respond & { readonly value: Redacted.Redacted<string> }
+
+type McpAppCall = Command & { readonly toolCallId: Ids.ToolCallId; readonly call: typeof Apps.McpAppCall.Type }
+
+type McpAppResult = typeof Apps.McpAppResult.Type
+
+type McpAppPart = typeof MessagePart.McpAppPart.Type
+
+type RespondErrors = ProtocolError.ThreadNotFound | ProtocolError.RequestClosed | ProtocolError.RequestMismatch | ProtocolError.NotAllowedToRespond
 
 const [Started, Queued, Steered] = Rpcs.TurnDisposition.members
 
@@ -79,17 +141,57 @@ const [, InterruptedOutcome, FailedOutcome] = Run.TurnOutcome.members
 
 const stopGrace = "15 seconds"
 
-const [Responded] = Requests.Resolution.members
+const [Responded, SecretProvided, Completed] = Requests.Resolution.members
 
 const [, DenyResponse] = Requests.RequestResponse.members
 
-const defaultSettings: ThreadMeta.ThreadSettings = { values: {}, privacyFloor: "any", redaction: "off" }
+const [ToolResult, AppAccepted] = Apps.McpAppResult.members
+
+const [, , AppInitiator] = Actor.Initiator.members
 
 const encodeAccepted = Schema.encodeSync(Rpcs.TurnAccepted)
 
 const decodeAccepted = Schema.decodeUnknownEffect(Rpcs.TurnAccepted)
 
+const encodeActionResult = Schema.encodeSync(ThreadList.ThreadActionResult)
+
+const decodeActionResult = Schema.decodeUnknownEffect(ThreadList.ThreadActionResult)
+
+const AppResultJson = Schema.toCodecJson(Apps.McpAppResult)
+
+const encodeAppResult = Schema.encodeSync(AppResultJson)
+
+const decodeAppResult = Schema.decodeUnknownEffect(AppResultJson)
+
+const decodeForkReply = Schema.decodeUnknownEffect(ThreadId.PersistentThreadId)
+
 const withdrawnResponse = DenyResponse.make({ message: "The request was withdrawn.", interrupt: false })
+
+const withdrawn = WaitingAnswer.Responded({ response: withdrawnResponse })
+
+const responseOf = WaitingAnswer.$match({
+  Responded: ({ response }) => response,
+  SecretGiven: () => withdrawnResponse
+})
+
+const secretDecision = (key: string) =>
+  WaitingAnswer.$match({
+    SecretGiven: ({ value }) => ElicitationDecision.cases.Accept.make({ content: { [key]: Redacted.value(value) } }),
+    Responded: ({ response }) => ChatElicitations.formDecision(response)
+  })
+
+const noTurnDecision = PermissionDecision.cases.Deny.make({ message: "No turn is running.", interrupt: false })
+
+const appRefused = (reason: ProtocolError.McpAppRefused["reason"], detail?: string) =>
+  new ProtocolError.McpAppRefused({ reason, ...(detail === undefined ? {} : { detail }) })
+
+const appCaller = (app: McpAppPart, caller: Caller): Caller => ({
+  device: caller.device,
+  initiator: AppInitiator.make({ toolCallId: app.toolCallId, serverName: app.serverName })
+})
+
+const routedToolOf = (app: McpAppPart, name: string): MessagePart.ToolIdentity =>
+  ToolIdentities.of("mcp__router__call_tool", { tool: `${app.serverName}/${name}` })
 
 const queueChanged = (items: ReadonlyArray<Run.QueueItem>, held: boolean) => Run.QueueChanged.make({ items, held })
 
@@ -125,13 +227,16 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
     readonly edit: Rpcs.QueueEdit
     readonly caller: Caller
   }): Effect.Effect<void, ProtocolError.ThreadNotFound | ProtocolError.QueueItemStarted | ProtocolError.QueueItemNotFound>
-  respond(command: {
-    readonly commandId: Ids.CommandId
-    readonly threadId: ThreadId.ThreadId
-    readonly requestId: Ids.RequestId
-    readonly response: Requests.RequestResponse
-    readonly by: Actor.Actor
-  }): Effect.Effect<void, ProtocolError.ThreadNotFound | ProtocolError.RequestClosed | ProtocolError.RequestMismatch | ProtocolError.NotAllowedToRespond>
+  respond(command: Respond & { readonly response: Requests.RequestResponse }): Effect.Effect<void, RespondErrors>
+  provideSecret(command: ProvideSecret): Effect.Effect<void, RespondErrors>
+  regenerate(command: Regenerate): Effect.Effect<Rpcs.TurnAccepted, ProtocolError.ThreadNotFound | ProtocolError.MessageNotFound | ProtocolError.TurnInProgress>
+  selectBranch(command: SelectBranch): Effect.Effect<void, ProtocolError.ThreadNotFound | ProtocolError.MessageNotFound | ProtocolError.TurnInProgress>
+  fork(command: Fork): Effect.Effect<
+    ThreadId.PersistentThreadId,
+    ProtocolError.ThreadNotFound | ProtocolError.ThreadIsGhost | ProtocolError.MessageNotFound | ProtocolError.ThreadExists
+  >
+  threadAction(command: ThreadAction): Effect.Effect<typeof ThreadList.ThreadActionResult.Type, ProtocolError.ThreadNotFound | ProtocolError.ThreadIsGhost>
+  mcpAppCall(command: McpAppCall): Effect.Effect<McpAppResult, ProtocolError.ThreadNotFound | ProtocolError.McpAppRefused>
   closeGhost(threadId: ThreadId.GhostThreadId): Effect.Effect<void>
   readonly recover: Effect.Effect<void>
 }>()("sth-pocket/assistant/chat/ThreadWriter") {
@@ -145,6 +250,7 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
       const definitions = yield* ToolDefinitions
       const pendingSteers = yield* PendingSteers
       const homes = yield* GhostHomes
+      const router = yield* RouterClient
       const config = yield* AssistantConfig
       const random = yield* SecureRandom.SecureRandom
       const writerScope = yield* Effect.scope
@@ -201,7 +307,8 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
           live: yield* Ref.make(Option.none<LiveTurn>()),
           steers: yield* Ref.make(yield* acceptedSteers(threadId)),
           heldBySession: yield* Ref.make<ReadonlyArray<typeof Ids.ClientMessageId.Type>>([]),
-          waiting: yield* Ref.make(HashMap.empty<Ids.RequestId, Deferred.Deferred<Requests.RequestResponse>>()),
+          waiting: yield* Ref.make(HashMap.empty<Ids.RequestId, Deferred.Deferred<WaitingAnswer>>()),
+          deliveredContext: yield* Ref.make<DeliveredContext>({}),
           sessionCost: yield* Ref.make(0),
           environment: yield* environmentOf(threadId, scope),
           scope
@@ -228,7 +335,7 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
       const createdThread = Effect.fnUntraced(function*(threadId: ThreadId.ThreadId) {
         const state = yield* snapshot(threadId)
 
-        if (!state.meta.created) return yield* new ProtocolError.ThreadNotFound({ threadId })
+        if (!state.meta.created || state.meta.deleted) return yield* new ProtocolError.ThreadNotFound({ threadId })
 
         return state
       })
@@ -255,49 +362,83 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
         return yield* Effect.transposeOption(Option.map(earlier, (grant) => definitions.changeSince(grant.toolDefinitionHash, current)))
       })
 
+      const openRequest = (runtime: ThreadRuntime, opened: Requests.Request) =>
+        runtime.exclusive.withPermit(appendAs(runtime, TurnBodies.assistant, [Requests.RequestOpened.make({ request: opened })]))
+
+      const awaitAnswer = Effect.fnUntraced(function*(runtime: ThreadRuntime, opened: Requests.Request) {
+        const answer = yield* Deferred.make<WaitingAnswer>()
+
+        yield* runtime.exclusive.withPermit(Effect.andThen(
+          Ref.update(runtime.waiting, HashMap.set(opened.id, answer)),
+          appendAs(runtime, TurnBodies.assistant, [Requests.RequestOpened.make({ request: opened })])
+        ))
+
+        return yield* Deferred.await(answer).pipe(Effect.onInterrupt(() => withdrawIfOpen(runtime, opened.id)))
+      })
+
+      const whileRunning = <A>(runtime: ThreadRuntime, idle: A, ask: (turnId: Ids.TurnId) => Effect.Effect<A>) =>
+        Effect.flatMap(liveTurnId(runtime), Option.match({ onNone: () => Effect.succeed(idle), onSome: ask }))
+
       const askPerson = Effect.fnUntraced(function*(
         runtime: ThreadRuntime,
         asking: { readonly request: PermissionRequest; readonly turnId: Ids.TurnId; readonly tool: MessagePart.ToolIdentity; readonly current: CurrentDefinition }
       ) {
         const { request, turnId, tool, current } = asking
-        const requestId = ChatRequests.idOf(request)
-        const answer = yield* Deferred.make<Requests.RequestResponse>()
         const at = yield* DateTime.now
         const definitionChanged = yield* definitionChange(runtime.threadId, tool, current)
-        const opened = ChatRequests.permission({ request, turnId, tool, toolDefinitionHash: current.hash, definitionChanged, at })
+        const answer = yield* awaitAnswer(runtime, ChatRequests.permission({ request, turnId, tool, toolDefinitionHash: current.hash, definitionChanged, at }))
 
-        yield* runtime.exclusive.withPermit(Effect.andThen(
-          Ref.update(runtime.waiting, HashMap.set(requestId, answer)),
-          appendAs(runtime, TurnBodies.assistant, [Requests.RequestOpened.make({ request: opened })])
-        ))
-
-        const response = yield* Deferred.await(answer).pipe(Effect.onInterrupt(() => withdrawIfOpen(runtime, requestId)))
-
-        return ChatRequests.decisionOf(response)
+        return ChatRequests.decisionOf(responseOf(answer))
       })
 
-      const permissionFor = (runtime: ThreadRuntime) =>
-        Effect.fnUntraced(function*(request: PermissionRequest) {
-          const tool = ToolIdentities.of(request.toolName, request.input)
-          const current = yield* definitions.current(tool)
-          const granted = yield* Effect.orDie(grants.matching({ tool, toolDefinitionHash: current.hash, threadId: runtime.threadId }))
+      const askPlan = Effect.fnUntraced(function*(runtime: ThreadRuntime, request: PermissionRequest, turnId: Ids.TurnId) {
+        const answer = yield* awaitAnswer(runtime, ChatRequests.plan({ request, turnId, at: yield* DateTime.now }))
 
-          if (Option.isSome(granted)) return PermissionDecision.cases.Allow.make({})
+        return ChatRequests.planDecisionOf(request, responseOf(answer))
+      })
 
-          const turnId = yield* liveTurnId(runtime)
+      const toolPermission = Effect.fnUntraced(function*(runtime: ThreadRuntime, request: PermissionRequest) {
+        const tool = ToolIdentities.of(request.toolName, request.input)
+        const current = yield* definitions.current(tool)
+        const granted = yield* Effect.orDie(grants.matching({ tool, toolDefinitionHash: current.hash, threadId: runtime.threadId }))
 
-          return yield* Option.match(turnId, {
-            onNone: () => Effect.succeed(PermissionDecision.cases.Deny.make({ message: "No turn is running.", interrupt: false })),
-            onSome: (running) => askPerson(runtime, { request, turnId: running, tool, current })
-          })
+        if (Option.isSome(granted)) return PermissionDecision.cases.Allow.make({})
+
+        return yield* whileRunning(runtime, noTurnDecision, (turnId) => askPerson(runtime, { request, turnId, tool, current }))
+      })
+
+      const permissionFor = (runtime: ThreadRuntime) => (request: PermissionRequest) =>
+        ChatRequests.isPlan(request)
+          ? whileRunning(runtime, noTurnDecision, (turnId) => askPlan(runtime, request, turnId))
+          : toolPermission(runtime, request)
+
+      const askElicitation = Effect.fnUntraced(function*(runtime: ThreadRuntime, request: ElicitationRequest, turnId: Ids.TurnId) {
+        const elicitation = ChatElicitations.of(request)
+        const opened = ChatElicitations.request({
+          id: ChatElicitations.idOf(request, yield* random.uuidV4()),
+          elicitation,
+          turnId,
+          at: yield* DateTime.now
         })
+
+        return yield* Elicitation.match(elicitation, {
+          SignIn: () => Effect.as(openRequest(runtime, opened), ElicitationDecision.cases.Accept.make({ content: {} })),
+          Secret: ({ key }) => Effect.map(awaitAnswer(runtime, opened), secretDecision(key)),
+          Form: () => Effect.map(awaitAnswer(runtime, opened), (answer) => ChatElicitations.formDecision(responseOf(answer)))
+        })
+      })
 
       const requestsFor = (runtime: ThreadRuntime) => ({
         permission: permissionFor(runtime),
-        elicitation: (_: ElicitationRequest) => Effect.succeed(ElicitationDecision.cases.Decline.make({}))
+        elicitation: (request: ElicitationRequest) =>
+          whileRunning(runtime, ElicitationDecision.cases.Decline.make({}), (turnId) => askElicitation(runtime, request, turnId))
       })
 
-      const sessionStart = Effect.fnUntraced(function*(runtime: ThreadRuntime, state: ThreadState.ThreadState, parentId: Ids.MessageId | null) {
+      const sessionStart = Effect.fnUntraced(function*(
+        runtime: ThreadRuntime,
+        resuming: { readonly state: ThreadState.ThreadState; readonly parentId: Ids.MessageId | null; readonly leaf: Ids.MessageId | null }
+      ) {
+        const { state, parentId, leaf } = resuming
         const isEdit = parentId !== state.conversation.activeLeaf
 
         if (isEdit) yield* sessions.close(runtime.threadId)
@@ -305,17 +446,15 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
         if (parentId === null) return SessionStart.cases.Fresh.make({})
 
         const anchor = yield* Effect.orDie(anchors.anchorOf({ threadId: runtime.threadId, messageId: parentId }))
-        const dropsTurn = isEdit ? Option.getOrUndefined(TurnBodies.droppedTurn(state, parentId)) : undefined
+        const dropsTurn = isEdit ? Option.getOrUndefined(TurnBodies.droppedTurn(state, { parentId, leaf })) : undefined
 
         return Option.match(anchor, {
           onNone: () => SessionStart.cases.Fresh.make({}),
-          onSome: (resumeAt) => SessionStart.cases.ResumeAt.make({ anchor: resumeAt, ...(dropsTurn === undefined ? {} : { dropsTurn }) })
+          onSome: (resumeAt) => SessionStart.cases.Fork.make({ anchor: resumeAt, ...(dropsTurn === undefined ? {} : { dropsTurn }) })
         })
       })
 
-      const openSession = Effect.fnUntraced(function*(runtime: ThreadRuntime, state: ThreadState.ThreadState, parentId: Ids.MessageId | null) {
-        const start = yield* sessionStart(runtime, state, parentId)
-
+      const openSession = Effect.fnUntraced(function*(runtime: ThreadRuntime, start: SessionStart) {
         return yield* sessions.session({
           threadId: runtime.threadId,
           start,
@@ -324,6 +463,37 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
           requests: requestsFor(runtime)
         })
       })
+
+      const withAppContext = Effect.fnUntraced(function*(runtime: ThreadRuntime, state: ThreadState.ThreadState, prompt: SessionPrompt) {
+        const delivered = yield* Ref.get(runtime.deliveredContext)
+        const appContext = AppParts.undelivered(state, delivered)
+
+        if (!Array.isReadonlyArrayNonEmpty(appContext)) return prompt
+
+        yield* Ref.set(runtime.deliveredContext, AppParts.deliveredWith(delivered, appContext))
+
+        return { ...prompt, appContext }
+      })
+
+      const liveTurn = Effect.fnUntraced(function*(
+        runtime: ThreadRuntime,
+        opening: { readonly answers: Array.NonEmptyReadonlyArray<Answer>; readonly start: SessionStart; readonly prompt: Option.Option<SessionPrompt> }
+      ) {
+        const plan: TurnPlan = {
+          turnId: yield* newTurnId,
+          answers: opening.answers,
+          session: yield* openSession(runtime, opening.start),
+          prompt: opening.prompt,
+          stopDeadline: yield* Deferred.make<void>()
+        }
+
+        yield* Ref.set(runtime.live, Option.some({ plan, stop: Option.none() }))
+
+        return plan
+      })
+
+      const branchTo = (state: ThreadState.ThreadState, leafId: Ids.MessageId | null) =>
+        leafId !== null && leafId !== state.conversation.activeLeaf ? [Conversation.BranchSelected.make({ leafId, cause: "turn" })] : []
 
       const planTurn = Effect.fnUntraced(function*(
         runtime: ThreadRuntime,
@@ -334,26 +504,15 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
           readonly sendsPrompt: boolean
         }
       ) {
-        const turnId = yield* newTurnId
-        const at = yield* DateTime.now
-        const session = yield* openSession(runtime, opening.state, opening.parentId)
-        const plan: TurnPlan = {
-          turnId,
-          answers: opening.answers,
-          session,
-          prompt: opening.sendsPrompt ? Option.some(TurnBodies.promptOf(opening.answers)) : Option.none(),
-          stopDeadline: yield* Deferred.make<void>()
-        }
-        const branch = opening.parentId !== null && opening.parentId !== opening.state.conversation.activeLeaf
-          ? [Conversation.BranchSelected.make({ leafId: opening.parentId, cause: "turn" })]
-          : []
+        const { state, answers, parentId } = opening
+        const start = yield* sessionStart(runtime, { state, parentId, leaf: state.conversation.activeLeaf })
+        const prompt = opening.sendsPrompt ? Option.some(yield* withAppContext(runtime, state, TurnBodies.promptOf(answers))) : Option.none()
+        const plan = yield* liveTurn(runtime, { answers, start, prompt })
         const bodies = [
-          ...branch,
-          ...TurnBodies.answersChained(opening.answers, { parentId: opening.parentId, turnId, at }),
-          Run.TurnStarted.make({ turnId, answers: Array.map(opening.answers, (answer) => answer.id) })
+          ...branchTo(state, parentId),
+          ...TurnBodies.answersChained(answers, { parentId, turnId: plan.turnId, at: yield* DateTime.now }),
+          Run.TurnStarted.make({ turnId: plan.turnId, answers: Array.map(answers, (answer) => answer.id) })
         ]
-
-        yield* Ref.set(runtime.live, Option.some({ plan, stop: Option.none() }))
 
         return { plan, bodies }
       })
@@ -369,6 +528,23 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
         yield* Effect.orDie(pendingSteers.settle(runtime.threadId, answered))
       })
 
+      const resolveSignIns = Effect.fnUntraced(function*(runtime: ThreadRuntime, elicitationIds: ReadonlyArray<string>) {
+        if (!Array.isReadonlyArrayNonEmpty(elicitationIds)) return
+
+        const state = yield* snapshot(runtime.threadId)
+        const open = Array.filter(Array.map(elicitationIds, ChatElicitations.idOfCompletion), (requestId) => TurnBodies.isOpenRequest(state, requestId))
+
+        yield* appendAs(runtime, TurnBodies.assistant, Array.map(open, (requestId) => Requests.RequestResolved.make({ requestId, resolution: Completed.make({}) })))
+      })
+
+      const warnSupersededOutsideTurn = (runtime: ThreadRuntime, messageIds: ReadonlyArray<Ids.MessageId>) =>
+        Array.isReadonlyArrayNonEmpty(messageIds)
+          ? Effect.logWarning("The SDK superseded messages from an earlier turn; they stay in the thread", {
+            "thread.id": runtime.threadId,
+            "superseded.message_ids": messageIds
+          })
+          : Effect.void
+
       const translateFrame = (runtime: ThreadRuntime, progress: Ref.Ref<TurnProgress>, raw: unknown) =>
         runtime.exclusive.withPermit(Effect.gen(function*() {
           const at = yield* DateTime.now
@@ -378,6 +554,8 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
 
           yield* Ref.set(progress, { frames, ended: Option.orElse(current.ended, () => translated.ended) })
           yield* appendAs(runtime, TurnBodies.assistant, translated.bodies)
+          yield* resolveSignIns(runtime, translated.completedElicitations)
+          yield* warnSupersededOutsideTurn(runtime, translated.supersededOutsideTurn)
           yield* keepSteers(runtime, (id) => Record.has(frames.steers, id))
           yield* Effect.forEach(translated.signals, (body) =>
             log.signal(ThreadEvent.ThreadSignal.make({ threadId: runtime.threadId, at, turnId: frames.turnId, body })), { discard: true })
@@ -421,7 +599,7 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
         yield* Effect.forEach(open, (requestId) =>
           Option.match(HashMap.get(waiting, requestId), {
             onNone: () => Effect.void,
-            onSome: (answer) => Effect.asVoid(Deferred.succeed(answer, withdrawnResponse))
+            onSome: (answer) => Effect.asVoid(Deferred.succeed(answer, withdrawn))
           }), { discard: true })
         yield* Ref.update(runtime.waiting, HashMap.removeMany(open))
 
@@ -568,7 +746,7 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
           if (state.meta.created) return yield* new ProtocolError.ThreadExists({ threadId: command.threadId })
 
           yield* commitAs(runtime, command, [
-            ThreadMeta.ThreadCreated.make({ forkedFrom: null, compareGroup: null, settings: command.settings ?? defaultSettings })
+            ThreadMeta.ThreadCreated.make({ forkedFrom: null, compareGroup: null, settings: command.settings ?? ThreadForks.defaultSettings })
           ], null)
         }))
       })
@@ -791,21 +969,32 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
         }))
       })
 
-      const respond = Effect.fn("ThreadWriter.respond")(function*(command: {
-        readonly commandId: Ids.CommandId
-        readonly threadId: ThreadId.ThreadId
-        readonly requestId: Ids.RequestId
-        readonly response: Requests.RequestResponse
-        readonly by: Actor.Actor
-      }) {
+      const openEntryFor = Effect.fnUntraced(function*(state: ThreadState.ThreadState, command: Respond) {
+        const entry = yield* Effect.fromNullishOr(state.requests.entries[command.requestId]).pipe(
+          Effect.mapError(() => new ProtocolError.RequestMismatch({ requestId: command.requestId, expected: "a request on this thread" }))
+        )
+
+        if (!TurnBodies.isOpenRequest(state, command.requestId)) return yield* new ProtocolError.RequestClosed({ requestId: command.requestId, status: entry.status })
+        if (!Array.contains(entry.request.channels, command.by.channel)) return yield* new ProtocolError.NotAllowedToRespond({ requestId: command.requestId, reason: "channel" })
+
+        return entry
+      })
+
+      const resolveWaiting = Effect.fnUntraced(function*(runtime: ThreadRuntime, requestId: Ids.RequestId, answer: WaitingAnswer) {
+        const waiting = yield* Ref.get(runtime.waiting)
+
+        yield* Option.match(HashMap.get(waiting, requestId), {
+          onNone: () => Effect.void,
+          onSome: (pending) => Deferred.succeed(pending, answer)
+        })
+        yield* Ref.update(runtime.waiting, HashMap.remove(requestId))
+      })
+
+      const respond = Effect.fn("ThreadWriter.respond")(function*(command: Respond & { readonly response: Requests.RequestResponse }) {
         yield* once(command, () => Effect.void, Effect.fnUntraced(function*(runtime) {
           const state = yield* createdThread(command.threadId)
-          const entry = yield* Effect.fromNullishOr(state.requests.entries[command.requestId]).pipe(
-            Effect.mapError(() => new ProtocolError.RequestMismatch({ requestId: command.requestId, expected: "a request on this thread" }))
-          )
+          const entry = yield* openEntryFor(state, command)
 
-          if (!TurnBodies.isOpenRequest(state, command.requestId)) return yield* new ProtocolError.RequestClosed({ requestId: command.requestId, status: entry.status })
-          if (!Array.contains(entry.request.channels, command.by.channel)) return yield* new ProtocolError.NotAllowedToRespond({ requestId: command.requestId, reason: "channel" })
           if (!ChatRequests.fits(entry.request.body, command.response)) return yield* new ProtocolError.RequestMismatch({ requestId: command.requestId, expected: ChatRequests.expectedFor(entry.request.body) })
 
           if (ChatRequests.isPermission(entry.request.body)) yield* grantFor(command, entry.request.body)
@@ -813,15 +1002,196 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
           yield* commitAs(runtime, { commandId: command.commandId, caller: command.by }, [
             Requests.RequestResolved.make({ requestId: command.requestId, resolution: Responded.make({ response: command.response, by: command.by }) })
           ], null)
-
-          const waiting = yield* Ref.get(runtime.waiting)
-
-          yield* Option.match(HashMap.get(waiting, command.requestId), {
-            onNone: () => Effect.void,
-            onSome: (answer) => Deferred.succeed(answer, command.response)
-          })
-          yield* Ref.update(runtime.waiting, HashMap.remove(command.requestId))
+          yield* resolveWaiting(runtime, command.requestId, WaitingAnswer.Responded({ response: command.response }))
         }))
+      })
+
+      const provideSecret = Effect.fn("ThreadWriter.provideSecret")(function*(command: ProvideSecret) {
+        yield* once(command, () => Effect.void, Effect.fnUntraced(function*(runtime) {
+          const state = yield* createdThread(command.threadId)
+          const entry = yield* openEntryFor(state, command)
+
+          if (!Requests.RequestBody.guards.Secret(entry.request.body)) return yield* new ProtocolError.RequestMismatch({ requestId: command.requestId, expected: ChatRequests.expectedFor(entry.request.body) })
+
+          yield* commitAs(runtime, { commandId: command.commandId, caller: command.by }, [
+            Requests.RequestResolved.make({ requestId: command.requestId, resolution: SecretProvided.make({ by: command.by }) })
+          ], null)
+          yield* resolveWaiting(runtime, command.requestId, WaitingAnswer.SecretGiven({ value: command.value }))
+        }))
+      })
+
+      const regenerate = Effect.fn("ThreadWriter.regenerate")(function*(command: Regenerate) {
+        return yield* once(command, replayAccepted, Effect.fnUntraced(function*(runtime) {
+          const state = yield* createdThread(command.threadId)
+          const live = yield* Ref.get(runtime.live)
+
+          if (Option.isSome(live)) return yield* new ProtocolError.TurnInProgress({ turnId: live.value.plan.turnId })
+
+          const { answer, parentId } = yield* Effect.fromOption(TurnBodies.regeneration(state, command.messageId, command.caller)).pipe(
+            Effect.mapError(() => new ProtocolError.MessageNotFound({ messageId: command.messageId }))
+          )
+          const start = yield* sessionStart(runtime, { state, parentId, leaf: command.messageId })
+          const promptId = Ids.ClientMessageId.make(yield* random.uuidV4())
+          const prompt = yield* withAppContext(runtime, state, { message: promptId, parts: answer.parts })
+          const plan = yield* liveTurn(runtime, { answers: [answer], start, prompt: Option.some(prompt) })
+          const accepted = { messageId: command.messageId, disposition: Started.make({ turnId: plan.turnId }) }
+
+          yield* commitAs(runtime, command, [
+            ...branchTo(state, answer.id),
+            Run.TurnStarted.make({ turnId: plan.turnId, answers: [answer.id] })
+          ], encodeAccepted(accepted))
+          yield* launch(runtime, plan)
+
+          return accepted
+        }))
+      })
+
+      const selectBranch = Effect.fn("ThreadWriter.selectBranch")(function*(command: SelectBranch) {
+        yield* once(command, () => Effect.void, Effect.fnUntraced(function*(runtime) {
+          const state = yield* createdThread(command.threadId)
+          const live = yield* Ref.get(runtime.live)
+
+          if (Option.isSome(live)) return yield* new ProtocolError.TurnInProgress({ turnId: live.value.plan.turnId })
+          if (!Conversation.isVisible(state.conversation, command.leafId)) return yield* new ProtocolError.MessageNotFound({ messageId: command.leafId })
+
+          const moves = command.leafId !== state.conversation.activeLeaf
+
+          yield* commitAs(runtime, command, moves ? [Conversation.BranchSelected.make({ leafId: command.leafId, cause: "person" })] : [], null)
+
+          if (moves) yield* sessions.close(command.threadId)
+        }))
+      })
+
+      const copyAnchors = (fork: { readonly from: ThreadId.ThreadId; readonly to: ThreadId.ThreadId; readonly messageIds: ReadonlyArray<Ids.MessageId> }) =>
+        Effect.forEach(fork.messageIds, (messageId) =>
+          Effect.flatMap(Effect.orDie(anchors.anchorOf({ threadId: fork.from, messageId })), Option.match({
+            onNone: () => Effect.void,
+            onSome: (anchor) => Effect.orDie(anchors.record({ threadId: fork.to, messageIds: [messageId], anchor }))
+          })), { discard: true })
+
+      const persistentSource = (threadId: ThreadId.ThreadId) =>
+        isGhost(threadId)
+          ? Effect.fail(new ProtocolError.ThreadIsGhost({ threadId }))
+          : Effect.map(createdThread(threadId), (state) => ({ state, sourceId: Schema.decodeSync(ThreadId.PersistentThreadId)(threadId) }))
+
+      const fork = Effect.fn("ThreadWriter.fork")(function*(command: Fork) {
+        const { state: source, sourceId } = yield* persistentSource(command.threadId)
+
+        if (!Conversation.isVisible(source.conversation, command.atMessageId)) return yield* new ProtocolError.MessageNotFound({ messageId: command.atMessageId })
+
+        return yield* once({ ...command, threadId: command.newThreadId }, (reply) => Effect.orDie(decodeForkReply(reply)), Effect.fnUntraced(function*(runtime) {
+          const target = yield* snapshot(command.newThreadId)
+
+          if (target.meta.created) return yield* new ProtocolError.ThreadExists({ threadId: command.newThreadId })
+
+          yield* commitAs(runtime, command, ThreadForks.bodies({ source, sourceId, atMessageId: command.atMessageId, quote: command.quote }), command.newThreadId)
+          yield* copyAnchors({
+            from: command.threadId,
+            to: command.newThreadId,
+            messageIds: Array.map(ThreadForks.pathTo(source, command.atMessageId), (entry) => entry.message.id)
+          })
+
+          return command.newThreadId
+        }))
+      })
+
+      const endThread = Effect.fnUntraced(function*(threadId: ThreadId.ThreadId) {
+        if (isGhost(threadId)) return yield* closeGhost(threadId)
+
+        yield* FiberMap.remove(runs, threadId)
+        yield* sessions.close(threadId)
+      })
+
+      const threadAction = Effect.fn("ThreadWriter.threadAction")(function*(command: ThreadAction) {
+        return yield* once(command, (reply) => Effect.orDie(decodeActionResult(reply)), Effect.fnUntraced(function*(runtime) {
+          const state = yield* createdThread(command.threadId)
+
+          if (isGhost(command.threadId) && ThreadActions.needsPersistentThread(command.action)) return yield* new ProtocolError.ThreadIsGhost({ threadId: command.threadId })
+
+          const shareId = Ids.ShareId.make(`share_${yield* random.uuidV4()}`)
+          const outcome = ThreadActions.outcome(state, command.action, { shareId, at: yield* DateTime.now })
+
+          yield* commitAs(runtime, command, outcome.bodies, encodeActionResult(outcome.result))
+
+          if (ThreadList.ThreadAction.guards.Delete(command.action)) yield* endThread(command.threadId)
+
+          return outcome.result
+        }))
+      })
+
+      const appOf = Effect.fnUntraced(function*(command: McpAppCall) {
+        const state = yield* createdThread(command.threadId)
+
+        return yield* Effect.fromOption(AppParts.find(state, command.toolCallId)).pipe(Effect.mapError(() => appRefused("unknown-tool-call")))
+      })
+
+      const appPermission = Effect.fnUntraced(function*(command: McpAppCall, asking: { readonly app: McpAppPart; readonly tool: MessagePart.ToolIdentity; readonly input: unknown }) {
+        const runtime = yield* runtimeOf(command.threadId)
+        const current = yield* definitions.current(asking.tool)
+        const granted = yield* Effect.orDie(grants.matching({ tool: asking.tool, toolDefinitionHash: current.hash, threadId: command.threadId }))
+
+        if (Option.isSome(granted)) return
+
+        const answer = yield* awaitAnswer(runtime, ChatRequests.appPermission({
+          threadId: command.threadId,
+          app: asking.app,
+          tool: asking.tool,
+          toolDefinitionHash: current.hash,
+          definitionChanged: yield* definitionChange(command.threadId, asking.tool, current),
+          input: asking.input,
+          requestId: Ids.RequestId.make(`app:${command.commandId}`),
+          at: yield* DateTime.now
+        }))
+        const response = responseOf(answer)
+
+        if (!Requests.RequestResponse.guards.Allow(response)) return yield* appRefused("denied")
+      })
+
+      const callAppTool = Effect.fnUntraced(function*(command: McpAppCall, app: McpAppPart, call: { readonly name: string; readonly arguments: unknown }) {
+        const tool = routedToolOf(app, call.name)
+
+        yield* router.describe({ server: app.serverName, name: call.name }).pipe(Effect.mapError(() => appRefused("not-visible-to-app")))
+        yield* appPermission(command, { app, tool, input: call.arguments })
+
+        const result = yield* router.callTool({ server: app.serverName, name: call.name, arguments: call.arguments }).pipe(
+          Effect.mapError((error) => appRefused("failed", error.message))
+        )
+
+        return ToolResult.make({ result: { content: result.content }, isError: result.isError })
+      })
+
+      const replayAppCall = (command: McpAppCall) => (reply: Schema.Json) =>
+        Apps.McpAppCall.guards.SendMessage(command.call) ? Effect.succeed(AppAccepted.make({})) : Effect.orDie(decodeAppResult(reply))
+
+      const appCallOnce = (command: McpAppCall, work: (runtime: ThreadRuntime) => Effect.Effect<McpAppResult, ProtocolError.McpAppRefused | ProtocolError.ThreadNotFound>) =>
+        once(command, replayAppCall(command), work)
+
+      const answerAppCall = Effect.fnUntraced(function*(command: McpAppCall, app: McpAppPart) {
+        const caller = appCaller(app, command.caller)
+
+        return yield* Apps.McpAppCall.match(command.call, {
+          CallTool: (call) =>
+            Effect.flatMap(callAppTool(command, app, call), (result) =>
+              appCallOnce(command, (runtime) => Effect.as(commitAs(runtime, command, [], encodeAppResult(result)), result))),
+          UpdateModelContext: ({ content }) =>
+            appCallOnce(command, (runtime) =>
+              Effect.as(commitAs(runtime, { ...command, caller }, [Apps.AppContextUpdated.make({ toolCallId: app.toolCallId, content })], encodeAppResult(AppAccepted.make({}))), AppAccepted.make({}))),
+          SendMessage: ({ messageId, parts }) =>
+            send({ commandId: command.commandId, threadId: command.threadId, messageId, parts, mode: "queue", settings: {}, caller }).pipe(
+              Effect.as(AppAccepted.make({})),
+              Effect.catchTag("SendRejected", (rejected) => Effect.fail(appRefused("failed", rejected.reason)))
+            )
+        })
+      })
+
+      const mcpAppCall = Effect.fn("ThreadWriter.mcpAppCall")(function*(command: McpAppCall) {
+        const earlier = yield* repliedBefore(command)
+
+        if (Option.isSome(earlier)) return yield* replayAppCall(command)(earlier.value)
+
+        const app = yield* appOf(command)
+
+        return yield* answerAppCall(command, app)
       })
 
       const closeGhost = Effect.fn("ThreadWriter.closeGhost")(function*(threadId: ThreadId.GhostThreadId) {
@@ -871,7 +1241,22 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
         yield* Effect.forEach(threads, recoverThread, { discard: true })
       })
 
-      return ThreadWriter.of({ createThread, send, stop, resumeQueue, editQueue, respond, closeGhost, recover: recover() })
+      return ThreadWriter.of({
+        createThread,
+        send,
+        stop,
+        resumeQueue,
+        editQueue,
+        respond,
+        provideSecret,
+        regenerate,
+        selectBranch,
+        fork,
+        threadAction,
+        mcpAppCall,
+        closeGhost,
+        recover: recover()
+      })
     })
   )
 }

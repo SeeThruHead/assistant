@@ -72,4 +72,28 @@ describe("TurnTranslator", () => {
     })
     assert.deepStrictEqual(Option.map(ended, (end) => end.outcome), Option.some(LimitReached.make({ limit: "modelSteps" })))
   })
+
+  it("retracts a reply settled this turn when a later reply supersedes it, chains after its parent, and reports older ids", () => {
+    const reply = (uuid: string, supersedes?: ReadonlyArray<string>) => ({
+      type: "assistant",
+      parent_tool_use_id: null,
+      uuid,
+      ...(supersedes === undefined ? {} : { supersedes }),
+      message: { id: `msg_${uuid}`, content: [{ type: "text", text: uuid }] }
+    })
+    const { frames, outputs } = run([reply("entry-1"), reply("entry-2", ["entry-1", "entry-0"])])
+    const retracted = Array.filter(Array.flatMap(outputs, (output) => output.bodies), Schema.is(Conversation.MessagesRetracted))
+    const [, second] = settledMessages(outputs)
+
+    assert.deepStrictEqual(retracted, [Conversation.MessagesRetracted.make({ messageIds: [Ids.MessageId.make("entry-1")], reason: "superseded" })])
+    assert.strictEqual(second?.parentId, null)
+    assert.deepStrictEqual(frames.settled, [Ids.MessageId.make("entry-2")])
+    assert.deepStrictEqual(outputs[1]?.supersededOutsideTurn, [Ids.MessageId.make("entry-0")])
+  })
+
+  it("reports a completed elicitation", () => {
+    const { outputs } = run([{ type: "system", subtype: "elicitation_complete", mcp_server_name: "github", elicitation_id: "elicit-1" }])
+
+    assert.deepStrictEqual(outputs[0]?.completedElicitations, ["elicit-1"])
+  })
 })

@@ -2,11 +2,17 @@ import { Grants, Ids, MessagePart, Requests, Settings, ThreadId } from "../proto
 import { type DateTime, Match, Option, Schema } from "effect"
 import { PermissionDecision, type PermissionRequest } from "../session/SessionRequests.ts"
 
-const [TurnOrigin, , ChildOrigin] = Requests.RequestOrigin.members
+const [TurnOrigin, AppOrigin, ChildOrigin] = Requests.RequestOrigin.members
 
 const [ThreadScope, , AccountScope] = Grants.GrantScope.members
 
-const [PermissionBody] = Requests.RequestBody.members
+const [PermissionBody, , PlanBody] = Requests.RequestBody.members
+
+const planTool = "ExitPlanMode"
+
+const decodePlanText = Schema.decodeUnknownOption(Schema.String)
+
+const planTextOf = (request: PermissionRequest) => Option.getOrElse(decodePlanText(request.input["plan"]), () => "")
 
 export type PermissionBody = typeof PermissionBody.Type
 
@@ -73,6 +79,56 @@ export const ChatRequests = {
       ...(opened.request.decisionReason === undefined ? {} : { reason: opened.request.decisionReason }),
       rememberChoices: ChatRequests.rememberChoices(opened.request.threadId),
       defaultToDeny: opened.request.defaultToNo,
+      editableInput: false
+    })
+  }),
+
+  isPlan: (request: PermissionRequest) => request.toolName === planTool,
+
+  plan: (opened: { readonly request: PermissionRequest; readonly turnId: Ids.TurnId; readonly at: DateTime.Utc }): Requests.Request => ({
+    id: Ids.RequestId.make(`plan:${opened.request.toolCallId}`),
+    origin: originOf(opened.request, opened.turnId),
+    anchor: { messageId: null, toolCallId: opened.request.toolCallId },
+    openedAt: opened.at,
+    channels: ["screen"],
+    mayNotRespond: [],
+    body: PlanBody.make({ plan: planTextOf(opened.request), editable: true })
+  }),
+
+  planDecisionOf: (request: PermissionRequest, response: Requests.RequestResponse): PermissionDecision =>
+    Match.value(response).pipe(
+      Match.tag("PlanAccepted", ({ editedPlan }) =>
+        PermissionDecision.cases.Allow.make(editedPlan === undefined ? {} : { updatedInput: { ...request.input, plan: editedPlan } })),
+      Match.tag("PlanRejected", ({ feedback }) =>
+        PermissionDecision.cases.Deny.make({ message: feedback ?? "The person rejected the plan.", interrupt: false })),
+      Match.orElse(() => PermissionDecision.cases.Deny.make({ message: "The plan was not accepted.", interrupt: false }))
+    ),
+
+  appPermission: (opened: {
+    readonly threadId: ThreadId.ThreadId
+    readonly app: typeof MessagePart.McpAppPart.Type
+    readonly tool: MessagePart.ToolIdentity
+    readonly toolDefinitionHash: string
+    readonly definitionChanged: Option.Option<{ readonly previousHash: string; readonly diff: string }>
+    readonly input: unknown
+    readonly requestId: Ids.RequestId
+    readonly at: DateTime.Utc
+  }): Requests.Request => ({
+    id: opened.requestId,
+    origin: AppOrigin.make({ toolCallId: opened.app.toolCallId, serverName: opened.app.serverName }),
+    anchor: { messageId: null, toolCallId: opened.app.toolCallId },
+    openedAt: opened.at,
+    channels: ["screen"],
+    mayNotRespond: [],
+    body: PermissionBody.make({
+      toolCallId: opened.app.toolCallId,
+      tool: opened.tool,
+      toolDefinitionHash: opened.toolDefinitionHash,
+      ...Option.match(opened.definitionChanged, { onNone: () => ({}), onSome: (definitionChanged) => ({ definitionChanged }) }),
+      title: `Allow the ${opened.app.serverName} app to use ${opened.tool.name}?`,
+      input: opened.input,
+      rememberChoices: ChatRequests.rememberChoices(opened.threadId),
+      defaultToDeny: false,
       editableInput: false
     })
   }),

@@ -1,4 +1,4 @@
-import { Actor, Conversation, Ids, Message, MessagePart, Requests, Rpcs, Run, ThreadEvent, ThreadId } from "../protocol/index.ts"
+import { Actor, Apps, Conversation, Ids, Message, MessagePart, ProtocolError, Requests, Rpcs, Run, ThreadEvent, ThreadId, ThreadList, ThreadMeta } from "../protocol/index.ts"
 import { assert, describe, it } from "@effect/vitest"
 import { Array, Context, DateTime, Deferred, Effect, Fiber, Layer, Option, Redacted, Ref, Schema, type Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
@@ -74,7 +74,7 @@ const actor = { ...caller, channel: "screen" as const }
 
 const [TextPart] = MessagePart.UserPart.members
 
-const [AllowResponse, DenyResponse] = Requests.RequestResponse.members
+const [AllowResponse, DenyResponse, , , PlanRejectedResponse, FormSubmittedResponse] = Requests.RequestResponse.members
 
 const [CompletedOutcome, InterruptedOutcome] = Run.TurnOutcome.members
 
@@ -151,6 +151,15 @@ const askRouter = (toolUseID: string) =>
         requestId: `request-${toolUseID}`
       })
     ))
+
+const elicit = (request: { readonly serverName: string; readonly message: string; readonly mode: "form" | "url"; readonly requestedSchema?: Record<string, unknown>; readonly url?: string; readonly elicitationId?: string }) =>
+  Effect.gen(function*() {
+    const sdk = yield* FakeClaudeSdk
+    const opened = yield* sdk.opened
+    const onElicitation = yield* Effect.fromNullishOr(Array.head(opened).pipe(Option.getOrUndefined)?.onElicitation)
+
+    return yield* Effect.promise(() => onElicitation(request, { signal: new AbortController().signal, requestId: "elicitation-request" }))
+  })
 
 describe("ThreadWriter", () => {
   test("starts a turn at once on an idle thread, logs the reply, and answers a repeated command from the stored reply", () =>
@@ -433,5 +442,240 @@ describe("ThreadWriter", () => {
       assert.deepStrictEqual(started[1]?.answers, [message(2)])
       assert.deepStrictEqual(Array.map(prompts, (prompt) => prompt.prompt), ["and also"])
       assert.deepStrictEqual(stillPending, [])
+    }))
+
+  test("regenerates a reply as a sibling in a forked session that drops the old turn, and selects branches back", () =>
+    Effect.gen(function*() {
+      const sdk = yield* FakeClaudeSdk
+      const writer = yield* ThreadWriter
+      const log = yield* ThreadEventLog
+
+      yield* sdk.reply([
+        Stream.make(frames.text({ uuid: "entry-1", text: "One." }), frames.success(0.1)),
+        Stream.make(frames.text({ uuid: "entry-2", text: "Two." }), frames.success(0.1)),
+        Stream.make(frames.text({ uuid: "entry-3", text: "Two, again." }), frames.success(0.1))
+      ])
+      yield* createThread()
+      yield* writer.send(send({ command: 1, message: message(1), text: "first" }))
+      yield* turnsEnded(1)
+      yield* writer.send(send({ command: 2, message: message(2), text: "second" }))
+      yield* turnsEnded(2)
+
+      const regenerated = yield* writer.regenerate({ commandId: command(3), threadId, messageId: Ids.MessageId.make("entry-2"), caller })
+      yield* turnsEnded(3)
+
+      const opened = yield* sdk.opened
+      const prompts = yield* sdk.requests
+      const afterRegenerate = yield* pathIds()
+      const state = yield* log.snapshot(threadId)
+      const missing = yield* writer.selectBranch({ commandId: command(4), threadId, leafId: Ids.MessageId.make("nowhere"), caller }).pipe(Effect.flip)
+
+      yield* writer.selectBranch({ commandId: command(5), threadId, leafId: Ids.MessageId.make("entry-2"), caller })
+
+      const forked = Array.last(opened).pipe(Option.getOrUndefined)
+
+      assert.strictEqual(regenerated.messageId, Ids.MessageId.make("entry-2"))
+      assert.deepStrictEqual(afterRegenerate, [message(1), Ids.MessageId.make("entry-1"), message(2), Ids.MessageId.make("entry-3")])
+      assert.deepStrictEqual(Array.map(Conversation.siblings(state.conversation, Ids.MessageId.make("entry-3")), (entry) => entry.message.id), [Ids.MessageId.make("entry-2"), Ids.MessageId.make("entry-3")])
+      assert.deepStrictEqual([forked?.resume, forked?.resumeSessionAt, forked?.forkSession, forked?.resumeDropsTurn], ["session-1", "entry-1", true, message(2)])
+      assert.strictEqual(prompts[2]?.prompt, "second")
+      assert.notStrictEqual(prompts[2]?.uuid, message(2))
+      assert.strictEqual(missing._tag, "MessageNotFound")
+      assert.deepStrictEqual(yield* pathIds(), [message(1), Ids.MessageId.make("entry-1"), message(2), Ids.MessageId.make("entry-2")])
+    }))
+
+  test("forks a thread at a message, replays the fork command, and refuses a taken thread id", () =>
+    Effect.gen(function*() {
+      const sdk = yield* FakeClaudeSdk
+      const writer = yield* ThreadWriter
+      const log = yield* ThreadEventLog
+      const anchors = yield* MessageAnchors
+      const copy = ThreadId.PersistentThreadId.make("thread-2")
+
+      yield* sdk.reply([Stream.make(frames.text({ uuid: "entry-1", text: "One." }), frames.success(0.1))])
+      yield* createThread()
+      yield* writer.send(send({ command: 1, message: message(1), text: "first" }))
+      yield* turnsEnded(1)
+
+      const fork = { commandId: command(2), threadId, atMessageId: Ids.MessageId.make("entry-1"), newThreadId: copy, caller }
+      const made = yield* writer.fork(fork)
+      const again = yield* writer.fork(fork)
+      const taken = yield* writer.fork({ ...fork, commandId: command(3) }).pipe(Effect.flip)
+      const fromGhost = yield* writer.fork({ ...fork, commandId: command(4), threadId: ghost }).pipe(Effect.flip)
+      const state = yield* log.snapshot(copy)
+      const anchor = yield* anchors.anchorOf({ threadId: copy, messageId: Ids.MessageId.make("entry-1") })
+
+      assert.strictEqual(made, copy)
+      assert.strictEqual(again, copy)
+      assert.strictEqual(taken._tag, "ThreadExists")
+      assert.strictEqual(fromGhost._tag, "ThreadIsGhost")
+      assert.deepStrictEqual(state.meta.forkedFrom, { threadId, atMessageId: Ids.MessageId.make("entry-1") })
+      assert.deepStrictEqual(yield* pathIds(copy), [message(1), Ids.MessageId.make("entry-1")])
+      assert.deepStrictEqual(Option.map(anchor, (kept) => kept.entry), Option.some("entry-1"))
+    }))
+
+  test("renames, shares and deletes a thread, and refuses retention on a ghost", () =>
+    Effect.gen(function*() {
+      const writer = yield* ThreadWriter
+      const log = yield* ThreadEventLog
+
+      yield* createThread()
+      yield* createThread(ghost)
+      yield* writer.threadAction({ commandId: command(1), threadId, action: ThreadList.ThreadAction.cases.Rename.make({ title: "Budget" }), caller })
+
+      const shared = yield* writer.threadAction({ commandId: command(2), threadId, action: ThreadList.ThreadAction.cases.Share.make({ expiresAt: null }), caller })
+      const ghostRetention = yield* writer.threadAction({
+        commandId: command(3),
+        threadId: ghost,
+        action: ThreadList.ThreadAction.cases.SetRetention.make({ retention: ThreadMeta.Retention.cases.Indefinite.make({}) }),
+        caller
+      }).pipe(Effect.flip)
+      const named = yield* log.snapshot(threadId)
+
+      yield* writer.threadAction({ commandId: command(4), threadId, action: ThreadList.ThreadAction.cases.Delete.make({}), caller })
+
+      const afterDelete = yield* writer.send(send({ command: 5, message: message(1), text: "hello" })).pipe(Effect.flip)
+
+      assert.strictEqual(named.meta.title, "Budget")
+      assert.strictEqual(shared._tag, "Shared")
+      assert.strictEqual(named.meta.shares.length, 1)
+      assert.strictEqual(ghostRetention._tag, "ThreadIsGhost")
+      assert.strictEqual(afterDelete._tag, "ThreadNotFound")
+    }))
+
+  test("hands a secret to the SDK without ever writing it to the thread log", () =>
+    Effect.gen(function*() {
+      const sdk = yield* FakeClaudeSdk
+      const writer = yield* ThreadWriter
+      const log = yield* ThreadEventLog
+
+      yield* sdk.reply([Stream.never])
+      yield* createThread()
+      yield* writer.send(send({ command: 1, message: message(1), text: "connect my bank" }))
+
+      const asking = yield* Effect.forkChild(elicit({
+        serverName: "bank",
+        message: "The bank needs an API token.",
+        mode: "form",
+        requestedSchema: { type: "object", properties: { token: { type: "string", writeOnly: true, title: "API token" } } }
+      }))
+      const [opened] = yield* bodiesMatching(threadId, Schema.is(Requests.RequestOpened), 1)
+      const requestId = yield* Effect.fromNullishOr(opened?.request.id)
+      const mismatch = yield* writer.respond({ commandId: command(2), threadId, requestId, response: AllowResponse.make({ remember: null }), by: actor }).pipe(Effect.flip)
+
+      yield* writer.provideSecret({ commandId: command(3), threadId, requestId, value: Redacted.make("s3cret-value"), by: actor })
+
+      const answer = yield* Fiber.join(asking)
+      const logged = yield* Stream.runCollect(log.follow({ threadId }).pipe(Stream.filter(isEvent), Stream.take(5)))
+
+      assert.deepStrictEqual(opened?.request.body, Requests.RequestBody.cases.Secret.make({ label: "API token", reason: "The bank needs an API token." }))
+      assert.strictEqual(mismatch._tag, "RequestMismatch")
+      assert.deepStrictEqual(answer, { action: "accept", content: { token: "s3cret-value" } })
+      assert.isFalse(JSON.stringify(logged).includes("s3cret-value"))
+    }))
+
+  test("asks the person a form, accepts a sign-in link at once and resolves it when the SDK says it completed", () =>
+    Effect.gen(function*() {
+      const sdk = yield* FakeClaudeSdk
+      const writer = yield* ThreadWriter
+
+      yield* sdk.reply([Stream.never])
+      yield* createThread()
+      yield* writer.send(send({ command: 1, message: message(1), text: "set things up" }))
+
+      const form = yield* Effect.forkChild(elicit({
+        serverName: "calendar",
+        message: "Which calendar?",
+        mode: "form",
+        requestedSchema: { type: "object", properties: { calendar: { type: "string" } } }
+      }))
+      const [formOpened] = yield* bodiesMatching(threadId, Schema.is(Requests.RequestOpened), 1)
+      const formId = yield* Effect.fromNullishOr(formOpened?.request.id)
+
+      yield* writer.respond({ commandId: command(2), threadId, requestId: formId, response: FormSubmittedResponse.make({ values: { calendar: "home" } }), by: actor })
+
+      const formAnswer = yield* Fiber.join(form)
+      const signIn = yield* elicit({ serverName: "github", message: "Sign in to GitHub.", mode: "url", url: "https://github.test/login", elicitationId: "elicit-1" })
+
+      yield* sdk.emit([{ type: "system", subtype: "elicitation_complete", mcp_server_name: "github", elicitation_id: "elicit-1" }])
+
+      const [resolved] = yield* bodiesMatching(threadId, Schema.is(Requests.RequestResolved), 2).pipe(Effect.map(Array.drop(1)))
+
+      assert.deepStrictEqual(formAnswer, { action: "accept", content: { calendar: "home" } })
+      assert.deepStrictEqual(signIn, { action: "accept", content: {} })
+      assert.deepStrictEqual(resolved, Requests.RequestResolved.make({ requestId: Ids.RequestId.make("elicitation:elicit-1"), resolution: Requests.Resolution.cases.Completed.make({}) }))
+    }))
+
+  test("asks the person to approve a plan and passes rejection feedback back to the agent", () =>
+    Effect.gen(function*() {
+      const sdk = yield* FakeClaudeSdk
+      const writer = yield* ThreadWriter
+
+      yield* sdk.reply([Stream.never])
+      yield* createThread()
+      yield* writer.send(send({ command: 1, message: message(1), text: "plan it" }))
+
+      const asking = yield* Effect.forkChild(Effect.flatMap(canUseTool, (ask) =>
+        Effect.promise(() => ask("ExitPlanMode", { plan: "1. Do it" }, { signal: new AbortController().signal, suggestions: [], toolUseID: "plan-1", requestId: "request-plan-1" }))))
+      const [opened] = yield* bodiesMatching(threadId, Schema.is(Requests.RequestOpened), 1)
+      const requestId = yield* Effect.fromNullishOr(opened?.request.id)
+
+      yield* writer.respond({ commandId: command(2), threadId, requestId, response: PlanRejectedResponse.make({ feedback: "Smaller steps." }), by: actor })
+
+      const decision = yield* Fiber.join(asking)
+
+      assert.deepStrictEqual(opened?.request.body, Requests.RequestBody.cases.Plan.make({ plan: "1. Do it", editable: true }))
+      assert.deepStrictEqual(decision, { behavior: "deny", message: "Smaller steps.", interrupt: false })
+    }))
+
+  test("calls a router tool for an app after the person allows it, and gives the app's context to the next turn", () =>
+    Effect.gen(function*() {
+      const sdk = yield* FakeClaudeSdk
+      const router = yield* FakeRouterClient
+      const writer = yield* ThreadWriter
+      const log = yield* ThreadEventLog
+      const toolCallId = Ids.ToolCallId.make("app-call-1")
+      const refresh = { server: "budget", name: "refresh" }
+
+      yield* router.define(refresh, { name: "refresh", description: "Refresh the budget." })
+      yield* router.answer(refresh, [{ type: "text", text: "refreshed" }])
+      yield* sdk.reply([Stream.make(frames.text({ uuid: "entry-2", text: "Noted." }), frames.success(0.1))])
+      yield* createThread()
+      yield* log.append({
+        threadId,
+        device: null,
+        initiator: caller.initiator,
+        bodies: [Conversation.MessageSettled.make({
+          message: {
+            id: Ids.MessageId.make("entry-1"),
+            parentId: null,
+            turnId: null,
+            author: Message.Author.cases.Agent.make({ agentId: Ids.AgentId.make("assistant") }),
+            parts: [{ type: "mcp-app", toolCallId, serverName: "budget", toolName: "show", resourceUri: "ui://budget/show", visibility: ["model", "app"] }],
+            createdAt: DateTime.makeUnsafe(0),
+            aborted: false
+          }
+        })]
+      })
+
+      const unknown = yield* writer.mcpAppCall({ commandId: command(1), threadId, toolCallId: Ids.ToolCallId.make("nope"), call: Apps.McpAppCall.cases.UpdateModelContext.make({ content: [] }), caller }).pipe(Effect.flip)
+      const calling = yield* Effect.forkChild(writer.mcpAppCall({ commandId: command(2), threadId, toolCallId, call: Apps.McpAppCall.cases.CallTool.make({ name: "refresh", arguments: {} }), caller }))
+      const [opened] = yield* bodiesMatching(threadId, Schema.is(Requests.RequestOpened), 1)
+      const requestId = yield* Effect.fromNullishOr(opened?.request.id)
+
+      yield* writer.respond({ commandId: command(3), threadId, requestId, response: AllowResponse.make({ remember: null }), by: actor })
+
+      const result = yield* Fiber.join(calling)
+
+      yield* writer.mcpAppCall({ commandId: command(4), threadId, toolCallId, call: Apps.McpAppCall.cases.UpdateModelContext.make({ content: [{ type: "text", text: "Groceries over budget" }] }), caller })
+      yield* writer.send(send({ command: 5, message: message(1), text: "what now" }))
+      yield* turnsEnded(1)
+
+      const prompts = yield* sdk.requests
+
+      assert.deepStrictEqual(unknown, new ProtocolError.McpAppRefused({ reason: "unknown-tool-call" }))
+      assert.strictEqual(opened?.request.origin._tag, "App")
+      assert.deepStrictEqual(result, Apps.McpAppResult.cases.ToolResult.make({ result: { content: [{ type: "text", text: "refreshed" }] }, isError: false }))
+      assert.isTrue(prompts[0]?.prompt.includes("Groceries over budget"))
     }))
 })

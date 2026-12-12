@@ -52,12 +52,18 @@ const SdkFrame = Schema.Union([
     ...topLevel,
     uuid: Ids.MessageId,
     user_message_uuid: Schema.optional(Ids.MessageId),
+    supersedes: Schema.optional(Schema.Array(Ids.MessageId)),
     message: Schema.Struct({ id: Schema.optional(Ids.MessageId), content: Schema.Array(AssistantBlock) })
   }),
   Schema.Struct({
     type: Schema.Literal("user"),
     ...topLevel,
     message: Schema.Struct({ content: Schema.Union([Schema.String, Schema.Array(Schema.Union([ToolResultBlock, AnyBlock]))]) })
+  }),
+  Schema.Struct({
+    type: Schema.Literal("system"),
+    subtype: Schema.Literal("elicitation_complete"),
+    elicitation_id: Schema.String
   }),
   Schema.Struct({
     type: Schema.Literal("tool_progress"),
@@ -127,15 +133,26 @@ export type TurnFrames = {
   readonly pending: ReadonlyArray<PendingReply>
   readonly steers: Record<Ids.MessageId, SteerDraft>
   readonly settled: ReadonlyArray<Ids.MessageId>
+  readonly parents: Record<Ids.MessageId, Ids.MessageId | null>
 }
 
 export type Translated = {
   readonly bodies: ReadonlyArray<ThreadEvent.ThreadEventBody>
   readonly signals: ReadonlyArray<typeof ThreadEvent.ThreadSignalBody.Type>
   readonly ended: Option.Option<TurnEnd>
+  readonly completedElicitations: ReadonlyArray<string>
+  readonly supersededOutsideTurn: ReadonlyArray<Ids.MessageId>
 }
 
-const nothing: Translated = { bodies: [], signals: [], ended: Option.none() }
+const nothing: Translated = { bodies: [], signals: [], ended: Option.none(), completedElicitations: [], supersededOutsideTurn: [] }
+
+type SettledLink = { readonly id: Ids.MessageId; readonly parentId: Ids.MessageId | null }
+
+const settling = (frames: TurnFrames, links: ReadonlyArray<SettledLink>): TurnFrames => ({
+  ...frames,
+  settled: Array.appendAll(frames.settled, Array.map(links, (link) => link.id)),
+  parents: { ...frames.parents, ...Record.fromEntries(Array.map(links, (link) => [link.id, link.parentId] as const)) }
+})
 
 const emitting = (bodies: ReadonlyArray<ThreadEvent.ThreadEventBody>): Translated => ({ ...nothing, bodies })
 
@@ -199,7 +216,7 @@ const steerTaken = (frames: TurnFrames, frame: AssistantFrame, at: DateTime.Utc)
   return Option.match(steer, {
     onNone: () => [frames, []],
     onSome: ({ id, draft }) => [
-      { ...frames, chainEnd: id, steers: Record.remove(frames.steers, id), settled: Array.append(frames.settled, id) },
+      settling({ ...frames, chainEnd: id, steers: Record.remove(frames.steers, id) }, [{ id, parentId: frames.chainEnd }]),
       [Conversation.MessageSettled.make({
         message: {
           id,
@@ -222,18 +239,48 @@ const onAssistant = (before: TurnFrames, frame: AssistantFrame, at: DateTime.Utc
   return [next, { ...translated, bodies: [...steered, ...translated.bodies] }]
 }
 
-const replyOf = (frames: TurnFrames, frame: AssistantFrame, at: DateTime.Utc): readonly [TurnFrames, Translated] => {
+const survivingAncestor = (frames: TurnFrames, removed: ReadonlyArray<Ids.MessageId>, id: Ids.MessageId | null): Ids.MessageId | null =>
+  id !== null && Array.contains(removed, id) ? survivingAncestor(frames, removed, frames.parents[id] ?? null) : id
+
+const superseding = (frames: TurnFrames, frame: AssistantFrame): readonly [TurnFrames, Translated] => {
+  const named = frame.supersedes ?? []
+  const pendingIds = Array.map(frames.pending, (reply) => reply.id)
+  const settledInTurn = Array.filter(named, (id) => Record.has(frames.parents, id))
+  const removed = [...settledInTurn, ...Array.filter(named, (id) => Array.contains(pendingIds, id))]
+  const outside = Array.filter(named, (id) => !Array.contains(removed, id))
+  const retracted = Array.match(settledInTurn, {
+    onEmpty: () => [],
+    onNonEmpty: (messageIds) => [Conversation.MessagesRetracted.make({ messageIds, reason: "superseded" })]
+  })
+
+  return [
+    {
+      ...frames,
+      chainEnd: survivingAncestor(frames, removed, frames.chainEnd),
+      pending: Array.filter(frames.pending, (reply) => !Array.contains(removed, reply.id)),
+      settled: Array.filter(frames.settled, (id) => !Array.contains(removed, id)),
+      parents: Record.filter(frames.parents, (_, id) => !Array.contains(removed, id))
+    },
+    { ...emitting(retracted), supersededOutsideTurn: outside }
+  ]
+}
+
+const replyOf = (before: TurnFrames, frame: AssistantFrame, at: DateTime.Utc): readonly [TurnFrames, Translated] => {
+  const [frames, superseded] = superseding(before, frame)
   const parts = Array.getSomes(Array.map(frame.message.content, draftPartOf))
   const reply: PendingReply = { id: frame.uuid, parentId: frames.chainEnd, parts }
   const [withoutPreview, dropped] = dropPreview({ ...frames, chainEnd: frame.uuid }, frame.message.id)
 
   if (PendingReplies.isOpen(reply)) {
-    return [{ ...withoutPreview, pending: Array.append(withoutPreview.pending, reply) }, emitting(dropped)]
+    return [
+      { ...withoutPreview, pending: Array.append(withoutPreview.pending, reply) },
+      { ...superseded, bodies: [...superseded.bodies, ...dropped] }
+    ]
   }
 
   return [
-    { ...withoutPreview, settled: Array.append(withoutPreview.settled, reply.id) },
-    emitting([...dropped, settleReply(frames, reply, at, false)])
+    settling(withoutPreview, [reply]),
+    { ...superseded, bodies: [...superseded.bodies, ...dropped, settleReply(frames, reply, at, false)] }
   ]
 }
 
@@ -257,7 +304,7 @@ const onUser = (frames: TurnFrames, frame: UserFrame, at: DateTime.Utc): readonl
   const complete = Array.filter(updated, (reply) => !PendingReplies.isOpen(reply))
 
   return [
-    { ...frames, pending: stillOpen, settled: Array.appendAll(frames.settled, Array.map(complete, (reply) => reply.id)) },
+    settling({ ...frames, pending: stillOpen }, complete),
     emitting(Array.map(complete, (reply) => settleReply(frames, reply, at, false)))
   ]
 }
@@ -299,10 +346,10 @@ const discardedPreviews = (frames: TurnFrames): ReadonlyArray<ThreadEvent.Thread
   })
 
 const onResult = (frames: TurnFrames, frame: ResultFrame, at: DateTime.Utc): readonly [TurnFrames, Translated] => [
-  { ...frames, pending: [], previews: [], settled: Array.appendAll(frames.settled, Array.map(frames.pending, (reply) => reply.id)) },
+  settling({ ...frames, pending: [], previews: [] }, frames.pending),
   {
+    ...nothing,
     bodies: [...Array.map(frames.pending, (reply) => settleReply(frames, reply, at, true)), ...discardedPreviews(frames)],
-    signals: [],
     ended: Option.some({ outcome: outcomeOf(frame), usage: usageOf(frame), totalCostUsd: Option.fromNullishOr(frame.total_cost_usd) })
   }
 ]
@@ -330,6 +377,7 @@ const translate = (frames: TurnFrames, frame: SdkFrame, at: DateTime.Utc): reado
         })
       ),
     assistant: (assistant) => onAssistant(frames, assistant, at),
+    system: ({ elicitation_id }): readonly [TurnFrames, Translated] => [frames, { ...nothing, completedElicitations: [elicitation_id] }],
     user: (user) => onUser(frames, user, at),
     tool_progress: (progress): readonly [TurnFrames, Translated] => [
       frames,
@@ -362,7 +410,8 @@ export const TurnTranslator = {
     previews: [],
     pending: [],
     steers: turn.steers,
-    settled: []
+    settled: [],
+    parents: {}
   }),
 
   abandoned: (frames: TurnFrames, at: DateTime.Utc): ReadonlyArray<ThreadEvent.ThreadEventBody> => [

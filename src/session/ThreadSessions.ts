@@ -28,7 +28,12 @@ import { resumeOptions, type SessionStart } from "./SessionStart.ts"
 
 export const SessionPrompt = Schema.Struct({
   message: Ids.ClientMessageId,
-  parts: Schema.NonEmptyArray(MessagePart.UserPart)
+  parts: Schema.NonEmptyArray(MessagePart.UserPart),
+  appContext: Schema.optional(Schema.Array(Schema.Struct({
+    toolCallId: Ids.ToolCallId,
+    serverName: Schema.String,
+    content: Schema.Array(Schema.Unknown)
+  })))
 })
 
 export type SessionPrompt = typeof SessionPrompt.Type
@@ -94,11 +99,16 @@ const contentBlock = (part: MessagePart.UserPart): ContentBlockParam =>
     })
   )
 
+const appContextBlock = (context: NonNullable<SessionPrompt["appContext"]>[number]): ContentBlockParam => ({
+  type: "text",
+  text: `[The ${context.serverName} app (${context.toolCallId}) updated what it tells you: ${JSON.stringify(context.content)}]`
+})
+
 const userMessage = Effect.fnUntraced(function*(prompt: SessionPrompt) {
   const uuid = yield* Effect.orDie(sdkUuidOf(prompt.message))
   const message: SDKUserMessage = {
     type: "user",
-    message: { role: "user", content: Array.map(prompt.parts, contentBlock) },
+    message: { role: "user", content: [...Array.map(prompt.parts, contentBlock), ...Array.map(prompt.appContext ?? [], appContextBlock)] },
     parent_tool_use_id: null,
     uuid
   }
