@@ -34,6 +34,13 @@ const replyPrompt = (reply: Conversation.Reply): string =>
     "Act on it and answer him."
   ].join(" ")
 
+const decisionPrompt = (decision: Conversation.ToolDecision): string =>
+  [
+    `Shane ${decision.verdict === "approve" ? "approved" : "denied"} the tool call ${decision.toolCallId} you asked about.`,
+    ...(decision.reason === undefined ? [] : [`His reason: ${decision.reason}`]),
+    decision.verdict === "approve" ? "Go ahead and tell him how it went." : "Do not run it; tell him what you will do instead."
+  ].join(" ")
+
 export class PocketLink extends Context.Service<PocketLink, {
   readonly serve: Effect.Effect<never>
   send(message: MessageToShane): Effect.Effect<void>
@@ -81,6 +88,7 @@ export class PocketLink extends Context.Service<PocketLink, {
       const openMessage = Effect.fn("PocketLink.openMessage")(function*(request: {
         readonly key: string
         readonly conversationId: Ids.ConversationId | undefined
+        readonly threadId: Ids.ThreadId | undefined
         readonly title: string
         readonly parts: ReadonlyArray<AnswerPart>
         readonly push: PushRequest | undefined
@@ -92,6 +100,7 @@ export class PocketLink extends Context.Service<PocketLink, {
           idempotencyKey: key,
           agentId: config.agentId,
           ...(request.conversationId === undefined ? {} : { conversationId: request.conversationId }),
+          ...(request.threadId === undefined ? {} : { threadId: request.threadId }),
           title: request.title,
           body: ProtocolAnswer.bodyOf(request.parts),
           ...Option.match(view, { onNone: () => ({}), onSome: (shown) => ({ view: { viewId: Ids.ViewId.make(viewUuid), view: shown } }) }),
@@ -101,18 +110,39 @@ export class PocketLink extends Context.Service<PocketLink, {
         yield* pocket.OpenMessage(message)
       }, Effect.catchTag(["ConversationNotFound", "UnknownAgent"], (error) => Effect.logWarning("The server refused the message", error)))
 
-      const answerReply = Effect.fn("PocketLink.answerReply")(function*(reply: Conversation.Reply) {
-        const turnUuid = yield* ids.uuid(`reply/${reply.idempotencyKey}`)
-        const conversation = ConversationId.make(reply.conversationId)
-        const parts = yield* Stream.runCollect(assistant.ask({ conversation, turn: { id: TurnId.make(turnUuid), text: replyPrompt(reply) } }))
+      const answerAction = Effect.fn("PocketLink.answerAction")(function*(request: {
+        readonly key: Ids.IdempotencyKey
+        readonly conversationId: Ids.ConversationId
+        readonly threadId: Ids.ThreadId | undefined
+        readonly prompt: string
+      }) {
+        const turnUuid = yield* ids.uuid(`reply/${request.key}`)
+        const conversation = ConversationId.make(request.threadId ?? request.conversationId)
+        const turn = { id: TurnId.make(turnUuid), text: request.prompt }
+        const parts = yield* Stream.runCollect(assistant.ask({ conversation, turn }))
 
-        yield* openMessage({ key: `${turnUuid}/message`, conversationId: reply.conversationId, title: "Reply", parts, push: undefined })
+        yield* openMessage({
+          key: `${turnUuid}/message`,
+          conversationId: request.conversationId,
+          threadId: request.threadId,
+          title: "Reply",
+          parts,
+          push: undefined
+        })
       })
 
       const handle = (delivery: Conversation.Delivery) =>
         Match.valueTags(delivery, {
           turn: ({ turn }) => answerTurn(turn),
-          reply: ({ reply }) => answerReply(reply)
+          reply: ({ reply, threadId }) =>
+            answerAction({ key: reply.idempotencyKey, conversationId: reply.conversationId, threadId, prompt: replyPrompt(reply) }),
+          toolDecision: ({ decision, threadId }) =>
+            answerAction({
+              key: decision.idempotencyKey,
+              conversationId: decision.conversationId,
+              threadId,
+              prompt: decisionPrompt(decision)
+            })
         }).pipe(Effect.andThen(pocket.Acknowledge({ agentId: config.agentId, deliveryId: delivery.deliveryId })))
 
       const serve = pocket.Connect({ agentId: config.agentId }).pipe(
@@ -123,7 +153,7 @@ export class PocketLink extends Context.Service<PocketLink, {
       )
 
       const send = (message: MessageToShane) =>
-        openMessage({ key: `schedule/${message.turn}`, conversationId: undefined, title: message.title, parts: message.parts, push: briefPush }).pipe(
+        openMessage({ key: `schedule/${message.turn}`, conversationId: undefined, threadId: undefined, title: message.title, parts: message.parts, push: briefPush }).pipe(
           Effect.retry({ schedule: Schedule.spaced("30 seconds"), times: 20 }),
           Effect.catchCause((cause) => Effect.logError("Could not send a scheduled message to the pocket server", cause)),
           Effect.withSpan("PocketLink.send")
