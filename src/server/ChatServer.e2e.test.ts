@@ -42,7 +42,7 @@ const eventsUntil = (client: ChatClient, input: { readonly after?: Ids.Sequence;
 
 const logOf = (client: ChatClient) =>
   Effect.flatMap(client.snapshot({ threadId }), (state) =>
-    client.subscribe({ threadId }).pipe(Stream.filter(isEvent), Stream.take(state.cursor ?? 0), Stream.runCollect))
+    client.subscribe({ threadId }).pipe(Stream.filter(isEvent), Stream.takeUntil((event) => event.seq >= (state.cursor ?? 0)), Stream.runCollect))
 
 const replyTexts = (state: ThreadState.ThreadState) =>
   Conversation.path(state.conversation)
@@ -86,6 +86,8 @@ describe("chat server journeys over a real socket and SQLite file", () => {
 
   journey("a second client resumes from a cursor taken mid-turn and sees exactly the rest", ({ server, client, agent }) =>
     Effect.gen(function*() {
+      const watching = yield* Effect.forkChild(eventsUntil(client, { last: Schema.is(Run.TurnEnded) }))
+
       yield* send(client, { n: 1 })
       yield* agent.streamPreview(threadId, "Halfway")
 
@@ -97,9 +99,9 @@ describe("chat server journeys over a real socket and SQLite file", () => {
       yield* agent.finishTurn(threadId)
 
       const rest = yield* Fiber.join(resumed)
-      const log = yield* logOf(client)
+      const seenLive = yield* Fiber.join(watching)
 
-      assert.deepStrictEqual(rest, log.slice(cursor))
+      assert.deepStrictEqual(rest, Array.filter(seenLive, (event) => event.seq > cursor))
       assert.deepStrictEqual(outcomes(rest), [CompletedOutcome.make({})])
     }))
 

@@ -696,6 +696,7 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
           ])
           yield* appendAs(runtime, TurnBodies.assistant, [...cutOff, ...steers.bodies, ...withdrawn, ended])
           yield* keepSteers(runtime, steers.survives)
+          yield* Effect.orDie(log.compact(runtime.threadId))
           yield* Deferred.succeed(live.plan.ended, undefined)
 
           return yield* nextTurn(runtime)
