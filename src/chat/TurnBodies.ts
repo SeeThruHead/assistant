@@ -83,6 +83,11 @@ export const TurnBodies = {
     return following.length === 1 ? Option.flatMap(Array.head(following), (entry) => decodeClientMessageId(entry.message.id)) : Option.none()
   },
 
+  promptOf: (answers: Array.NonEmptyReadonlyArray<Answer>) => ({
+    message: Array.headNonEmpty(answers).id,
+    parts: Array.flatMap(answers, (answer) => answer.parts)
+  }),
+
   answerOfQueueItem: (item: Run.QueueItem): Answer => ({
     id: item.id,
     parts: item.parts,

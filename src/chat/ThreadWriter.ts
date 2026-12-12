@@ -1,4 +1,4 @@
-import { Actor, Conversation, Cost, Ids, ProtocolError, Requests, Rpcs, Run, ThreadEvent, ThreadId, ThreadMeta, ThreadState } from "../protocol/index.ts"
+import { Actor, Conversation, Cost, Ids, MessagePart, ProtocolError, Requests, Rpcs, Run, ThreadEvent, ThreadId, ThreadMeta, ThreadState } from "../protocol/index.ts"
 import {
   Array,
   Cause,
@@ -28,10 +28,13 @@ import { SessionStart } from "../session/SessionStart.ts"
 import { type SessionPrompt, ThreadSessions } from "../session/ThreadSessions.ts"
 import { MessageAnchors } from "../thread/MessageAnchors.ts"
 import { ThreadEventLog } from "../thread/ThreadEventLog.ts"
+import { type CurrentDefinition, ToolDefinitions } from "../tools/ToolDefinitions.ts"
 import { ToolGrants } from "../tools/ToolGrants.ts"
 import { ToolIdentities } from "../tools/ToolIdentities.ts"
 import { ChatRequests, type PermissionBody } from "./ChatRequests.ts"
+import { PendingSteers } from "./PendingSteers.ts"
 import { QueueEdits } from "./QueueEdits.ts"
+import { ThreadRecovery } from "./ThreadRecovery.ts"
 import { type Answer, type Caller, type CallerSteer, TurnBodies } from "./TurnBodies.ts"
 import { type TurnEnd, type TurnFrames, TurnTranslator } from "./TurnTranslator.ts"
 
@@ -46,6 +49,7 @@ type TurnPlan = {
   readonly answers: Array.NonEmptyReadonlyArray<Answer>
   readonly session: ThreadSession
   readonly prompt: Option.Option<SessionPrompt>
+  readonly stopDeadline: Deferred.Deferred<void>
 }
 
 type LiveTurn = {
@@ -58,6 +62,7 @@ type ThreadRuntime = {
   readonly exclusive: Semaphore.Semaphore
   readonly live: Ref.Ref<Option.Option<LiveTurn>>
   readonly steers: Ref.Ref<Record<typeof Ids.ClientMessageId.Type, CallerSteer>>
+  readonly heldBySession: Ref.Ref<ReadonlyArray<typeof Ids.ClientMessageId.Type>>
   readonly waiting: Ref.Ref<HashMap.HashMap<Ids.RequestId, Deferred.Deferred<Requests.RequestResponse>>>
   readonly sessionCost: Ref.Ref<number>
   readonly environment: Record<string, string>
@@ -71,6 +76,8 @@ type Stop = { readonly commandId: Ids.CommandId; readonly threadId: ThreadId.Thr
 const [Started, Queued, Steered] = Rpcs.TurnDisposition.members
 
 const [, InterruptedOutcome, FailedOutcome] = Run.TurnOutcome.members
+
+const stopGrace = "15 seconds"
 
 const [Responded] = Requests.Resolution.members
 
@@ -126,6 +133,7 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
     readonly by: Actor.Actor
   }): Effect.Effect<void, ProtocolError.ThreadNotFound | ProtocolError.RequestClosed | ProtocolError.RequestMismatch | ProtocolError.NotAllowedToRespond>
   closeGhost(threadId: ThreadId.GhostThreadId): Effect.Effect<void>
+  readonly recover: Effect.Effect<void>
 }>()("sth-pocket/assistant/chat/ThreadWriter") {
   static readonly layer = Layer.effect(
     ThreadWriter,
@@ -134,6 +142,8 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
       const anchors = yield* MessageAnchors
       const sessions = yield* ThreadSessions
       const grants = yield* ToolGrants
+      const definitions = yield* ToolDefinitions
+      const pendingSteers = yield* PendingSteers
       const homes = yield* GhostHomes
       const config = yield* AssistantConfig
       const random = yield* SecureRandom.SecureRandom
@@ -173,13 +183,24 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
         return { ...home }
       })
 
+      const acceptedSteers = Effect.fnUntraced(function*(threadId: ThreadId.ThreadId) {
+        const stored = yield* Effect.orDie(pendingSteers.of(threadId))
+
+        return Record.fromEntries(Array.map(stored, (steer): readonly [typeof Ids.ClientMessageId.Type, CallerSteer] => [steer.id, {
+          parts: steer.parts,
+          author: TurnTranslator.authorOf(steer.caller.initiator),
+          caller: steer.caller
+        }]))
+      })
+
       const makeRuntime = Effect.fnUntraced(function*(threadId: ThreadId.ThreadId) {
         const scope = yield* Scope.fork(writerScope)
         const runtime: ThreadRuntime = {
           threadId,
           exclusive: yield* Semaphore.make(1),
           live: yield* Ref.make(Option.none<LiveTurn>()),
-          steers: yield* Ref.make<Record<typeof Ids.ClientMessageId.Type, CallerSteer>>({}),
+          steers: yield* Ref.make(yield* acceptedSteers(threadId)),
+          heldBySession: yield* Ref.make<ReadonlyArray<typeof Ids.ClientMessageId.Type>>([]),
           waiting: yield* Ref.make(HashMap.empty<Ids.RequestId, Deferred.Deferred<Requests.RequestResponse>>()),
           sessionCost: yield* Ref.make(0),
           environment: yield* environmentOf(threadId, scope),
@@ -228,12 +249,22 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
           yield* appendAs(runtime, TurnBodies.server, [Requests.RequestWithdrawn.make({ requestId, reason })])
         }))
 
-      const askPerson = Effect.fnUntraced(function*(runtime: ThreadRuntime, request: PermissionRequest, turnId: Ids.TurnId) {
-        const tool = ToolIdentities.of(request.toolName, request.input)
+      const definitionChange = Effect.fnUntraced(function*(threadId: ThreadId.ThreadId, tool: MessagePart.ToolIdentity, current: CurrentDefinition) {
+        const earlier = yield* Effect.orDie(grants.forOtherDefinition({ tool, toolDefinitionHash: current.hash, threadId }))
+
+        return yield* Effect.transposeOption(Option.map(earlier, (grant) => definitions.changeSince(grant.toolDefinitionHash, current)))
+      })
+
+      const askPerson = Effect.fnUntraced(function*(
+        runtime: ThreadRuntime,
+        asking: { readonly request: PermissionRequest; readonly turnId: Ids.TurnId; readonly tool: MessagePart.ToolIdentity; readonly current: CurrentDefinition }
+      ) {
+        const { request, turnId, tool, current } = asking
         const requestId = ChatRequests.idOf(request)
         const answer = yield* Deferred.make<Requests.RequestResponse>()
         const at = yield* DateTime.now
-        const opened = ChatRequests.permission({ request, turnId, tool, toolDefinitionHash: ToolIdentities.definitionHash(tool), at })
+        const definitionChanged = yield* definitionChange(runtime.threadId, tool, current)
+        const opened = ChatRequests.permission({ request, turnId, tool, toolDefinitionHash: current.hash, definitionChanged, at })
 
         yield* runtime.exclusive.withPermit(Effect.andThen(
           Ref.update(runtime.waiting, HashMap.set(requestId, answer)),
@@ -248,11 +279,8 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
       const permissionFor = (runtime: ThreadRuntime) =>
         Effect.fnUntraced(function*(request: PermissionRequest) {
           const tool = ToolIdentities.of(request.toolName, request.input)
-          const granted = yield* Effect.orDie(grants.matching({
-            tool,
-            toolDefinitionHash: ToolIdentities.definitionHash(tool),
-            threadId: runtime.threadId
-          }))
+          const current = yield* definitions.current(tool)
+          const granted = yield* Effect.orDie(grants.matching({ tool, toolDefinitionHash: current.hash, threadId: runtime.threadId }))
 
           if (Option.isSome(granted)) return PermissionDecision.cases.Allow.make({})
 
@@ -260,7 +288,7 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
 
           return yield* Option.match(turnId, {
             onNone: () => Effect.succeed(PermissionDecision.cases.Deny.make({ message: "No turn is running.", interrupt: false })),
-            onSome: (running) => askPerson(runtime, request, running)
+            onSome: (running) => askPerson(runtime, { request, turnId: running, tool, current })
           })
         })
 
@@ -309,12 +337,12 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
         const turnId = yield* newTurnId
         const at = yield* DateTime.now
         const session = yield* openSession(runtime, opening.state, opening.parentId)
-        const first = Array.headNonEmpty(opening.answers)
         const plan: TurnPlan = {
           turnId,
           answers: opening.answers,
           session,
-          prompt: opening.sendsPrompt ? Option.some({ message: first.id, parts: first.parts }) : Option.none()
+          prompt: opening.sendsPrompt ? Option.some(TurnBodies.promptOf(opening.answers)) : Option.none(),
+          stopDeadline: yield* Deferred.make<void>()
         }
         const branch = opening.parentId !== null && opening.parentId !== opening.state.conversation.activeLeaf
           ? [Conversation.BranchSelected.make({ leafId: opening.parentId, cause: "turn" })]
@@ -333,6 +361,14 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
       const launch = (runtime: ThreadRuntime, plan: TurnPlan) =>
         FiberMap.run(runs, runtime.threadId, runTurns(runtime, plan)).pipe(Effect.asVoid)
 
+      const keepSteers = Effect.fnUntraced(function*(runtime: ThreadRuntime, keeps: (id: typeof Ids.ClientMessageId.Type) => boolean) {
+        const drafts = yield* Ref.get(runtime.steers)
+        const answered = Array.filter(Record.keys(drafts), (id) => !keeps(id))
+
+        yield* Ref.set(runtime.steers, Record.filter(drafts, (_, id) => keeps(id)))
+        yield* Effect.orDie(pendingSteers.settle(runtime.threadId, answered))
+      })
+
       const translateFrame = (runtime: ThreadRuntime, progress: Ref.Ref<TurnProgress>, raw: unknown) =>
         runtime.exclusive.withPermit(Effect.gen(function*() {
           const at = yield* DateTime.now
@@ -340,9 +376,9 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
           const drafts = yield* Ref.get(runtime.steers)
           const [frames, translated] = TurnTranslator.step({ ...current.frames, steers: drafts }, raw, at)
 
-          yield* Ref.set(runtime.steers, Record.filter(drafts, (_, id) => Record.has(frames.steers, id)))
           yield* Ref.set(progress, { frames, ended: Option.orElse(current.ended, () => translated.ended) })
           yield* appendAs(runtime, TurnBodies.assistant, translated.bodies)
+          yield* keepSteers(runtime, (id) => Record.has(frames.steers, id))
           yield* Effect.forEach(translated.signals, (body) =>
             log.signal(ThreadEvent.ThreadSignal.make({ threadId: runtime.threadId, at, turnId: frames.turnId, body })), { discard: true })
         }))
@@ -366,14 +402,13 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
         const settled = Array.filter(Record.toEntries(drafts), ([id]) => !Array.contains(survivors, id))
         const at = yield* DateTime.now
 
-        yield* Ref.set(runtime.steers, Record.filter(drafts, (_, id) => Array.contains(survivors, id)))
-
         return {
           bodies: TurnBodies.answersChained(
             Array.map(settled, ([id, draft]) => ({ id, parts: draft.parts, caller: draft.caller })),
             { parentId: progress.frames.chainEnd, turnId: live.plan.turnId, at }
           ),
-          settledIds: Array.map(settled, ([id]) => id)
+          settledIds: Array.map(settled, ([id]) => id),
+          survives: (id: typeof Ids.ClientMessageId.Type) => Array.contains(survivors, id)
         }
       })
 
@@ -408,11 +443,19 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
 
         if (!Array.isArrayNonEmpty(answers)) return Option.none()
 
-        yield* Ref.set(runtime.steers, {})
+        const held = yield* Ref.get(runtime.heldBySession)
+        const sessionHoldsThem = Array.every(answers, (answer) => Array.contains(held, answer.id))
+        const { plan, bodies } = yield* planTurn(runtime, {
+          state,
+          answers,
+          parentId: state.conversation.activeLeaf,
+          sendsPrompt: !sessionHoldsThem
+        })
 
-        const { plan, bodies } = yield* planTurn(runtime, { state, answers, parentId: state.conversation.activeLeaf, sendsPrompt: false })
+        yield* Ref.set(runtime.heldBySession, [])
 
         yield* appendAs(runtime, Array.headNonEmpty(answers).caller, bodies)
+        yield* keepSteers(runtime, () => false)
 
         return Option.some(plan)
       })
@@ -443,9 +486,18 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
         return fromQueue
       })
 
+      const cutOffWithoutResult = Effect.fnUntraced(function*(runtime: ThreadRuntime, progress: TurnProgress) {
+        if (Option.isSome(progress.ended)) return []
+
+        yield* sessions.close(runtime.threadId)
+
+        return TurnTranslator.abandoned(progress.frames, yield* DateTime.now)
+      })
+
       const finishTurn = (runtime: ThreadRuntime, progress: TurnProgress, failure: Option.Option<string>) =>
         runtime.exclusive.withPermit(Effect.gen(function*() {
           const live = yield* Effect.flatMap(Ref.get(runtime.live), Effect.fromOption)
+          const cutOff = yield* cutOffWithoutResult(runtime, progress)
           const steers = yield* settleUnsurvivingSteers(runtime, live, progress)
           const withdrawn = yield* withdrawTurnRequests(runtime, live)
           const cost = yield* costOf(runtime, progress.ended)
@@ -462,7 +514,8 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
             ...progress.frames.settled,
             ...steers.settledIds
           ])
-          yield* appendAs(runtime, TurnBodies.assistant, [...steers.bodies, ...withdrawn, ended])
+          yield* appendAs(runtime, TurnBodies.assistant, [...cutOff, ...steers.bodies, ...withdrawn, ended])
+          yield* keepSteers(runtime, steers.survives)
           yield* Effect.orDie(log.compact(runtime.threadId))
 
           return yield* nextTurn(runtime)
@@ -482,7 +535,11 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
             onNone: () => first.session.queuedTurn,
             onSome: (prompt) => first.session.turn(prompt)
           })
-          const exit = yield* frames.pipe(Stream.runForEach((raw) => translateFrame(runtime, progress, raw)), Effect.exit)
+          const exit = yield* frames.pipe(
+            Stream.interruptWhen(Deferred.await(first.stopDeadline)),
+            Stream.runForEach((raw) => translateFrame(runtime, progress, raw)),
+            Effect.exit
+          )
           const failure = Exit.match(exit, { onSuccess: () => Option.none<string>(), onFailure: (cause) => Option.some(`The Claude Agent SDK failed: ${Cause.pretty(cause)}`) })
           const next = yield* finishTurn(runtime, yield* Ref.get(progress), failure)
 
@@ -553,14 +610,16 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
         const turnId = steering.live.plan.turnId
         const accepted = { messageId: steering.answer.id, disposition: Steered.make({ turnId }) }
 
-        yield* steering.live.plan.session.steer({ message: steering.answer.id, parts: steering.answer.parts }).pipe(
-          Effect.catch((error) => Effect.logWarning("The SDK did not take a steer", error))
-        )
+        yield* Effect.orDie(pendingSteers.accept({ threadId: runtime.threadId, ...steering.answer }))
         yield* Ref.update(runtime.steers, Record.set(steering.answer.id, {
           parts: steering.answer.parts,
           author: TurnTranslator.authorOf(steering.answer.caller.initiator),
           caller: steering.answer.caller
         }))
+        yield* steering.live.plan.session.steer({ message: steering.answer.id, parts: steering.answer.parts }).pipe(
+          Effect.andThen(Ref.update(runtime.heldBySession, Array.append(steering.answer.id))),
+          Effect.catch((error) => Effect.logWarning("The SDK did not take a steer; it will answer the next turn", error))
+        )
         yield* commitAs(runtime, steering.command, [...steering.before, Run.TurnSteered.make({ turnId, messageId: steering.answer.id })], encodeAccepted(accepted))
 
         return accepted
@@ -648,7 +707,12 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
           )
 
           yield* Ref.set(runtime.live, Option.some({ ...live.value, stop: Option.some({ survivors }) }))
+          yield* Ref.update(runtime.heldBySession, Array.filter((id) => Array.contains(survivors, id)))
           yield* commitAs(runtime, command, [stopQueue(state, command.queue)], null)
+          yield* Effect.forkIn(
+            Effect.andThen(Effect.sleep(stopGrace), Deferred.succeed(live.value.plan.stopDeadline, undefined)),
+            runtime.scope
+          )
         }))
       })
 
@@ -767,13 +831,47 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
         yield* sessions.close(threadId)
         yield* Effect.orDie(log.forget(threadId))
         yield* Effect.orDie(anchors.forget(threadId))
+        yield* Effect.orDie(pendingSteers.forget(threadId))
         yield* Option.match(runtime, {
           onNone: () => Effect.void,
           onSome: (closing) => Scope.close(closing.scope, Exit.void)
         })
       })
 
-      return ThreadWriter.of({ createThread, send, stop, resumeQueue, editQueue, respond, closeGhost })
+      const recoverThread = (threadId: ThreadId.ThreadId) =>
+        exclusively(threadId, Effect.fnUntraced(function*(runtime) {
+          const state = yield* snapshot(threadId)
+          const steers = yield* acceptedSteers(threadId)
+          const leftOpen = ThreadRecovery.leftOpen(state)
+
+          yield* Ref.set(runtime.steers, steers)
+          yield* Ref.set(runtime.heldBySession, [])
+
+          yield* keepSteers(runtime, (id) => !Conversation.knows(state.conversation, id))
+
+          if (!ThreadRecovery.needsWork({ state, pendingSteers: Record.size(steers) })) return
+
+          yield* Effect.logInfo("Recovering a thread after a restart", {
+            "thread.id": threadId,
+            "recovery.turn_interrupted": state.run.openTurn !== null,
+            "recovery.requests_withdrawn": leftOpen.requests,
+            "recovery.steers_reoffered": Record.size(steers),
+            "recovery.queued": state.run.queue.length
+          })
+          yield* appendAs(runtime, TurnBodies.server, leftOpen.bodies)
+
+          const next = yield* nextTurn(runtime)
+
+          yield* Option.match(next, { onNone: () => Effect.void, onSome: (plan) => launch(runtime, plan) })
+        }))
+
+      const recover = Effect.fn("ThreadWriter.recover")(function*() {
+        const threads = yield* Effect.orDie(log.durableThreads)
+
+        yield* Effect.forEach(threads, recoverThread, { discard: true })
+      })
+
+      return ThreadWriter.of({ createThread, send, stop, resumeQueue, editQueue, respond, closeGhost, recover: recover() })
     })
   )
 }

@@ -88,6 +88,12 @@ const statements = Effect.gen(function*() {
     execute: (threadId) => sql`SELECT last_seq FROM thread_sequences WHERE thread_id = ${threadId}`
   })
 
+  const threads = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: Schema.Struct({ thread_id: ThreadId.ThreadId }),
+    execute: () => sql`SELECT thread_id FROM thread_sequences ORDER BY thread_id`
+  })
+
   const eventsAfter = SqlSchema.findAll({
     Request: Cursor,
     Result: EventRow,
@@ -133,6 +139,7 @@ const statements = Effect.gen(function*() {
     withTransaction: sql.withTransaction,
     nextSeq,
     head,
+    threads,
     eventsAfter,
     replyOf,
     previewedIds,
@@ -159,6 +166,7 @@ export class ThreadEventLog extends Context.Service<ThreadEventLog, {
     ProtocolError.CursorExpired | ThreadEventLogError
   >
   snapshot(threadId: ThreadId.ThreadId): Effect.Effect<ThreadState.ThreadState, ThreadEventLogError>
+  readonly durableThreads: Effect.Effect<ReadonlyArray<ThreadId.ThreadId>, ThreadEventLogError>
   compact(threadId: ThreadId.ThreadId): Effect.Effect<void, ThreadEventLogError>
   forget(threadId: ThreadId.GhostThreadId): Effect.Effect<void, ThreadEventLogError>
 }>()("sth-pocket/assistant/thread/ThreadEventLog") {
@@ -326,7 +334,13 @@ export class ThreadEventLog extends Context.Service<ThreadEventLog, {
         Effect.mapError(logFailed)
       )
 
-      return ThreadEventLog.of({ append, commit, replyOf, signal, follow, snapshot, compact, forget })
+      const durableThreads = stores.durable.threads(undefined).pipe(
+        Effect.map(Array.map(({ thread_id }) => thread_id)),
+        Effect.mapError(logFailed),
+        Effect.withSpan("ThreadEventLog.durableThreads")
+      )
+
+      return ThreadEventLog.of({ append, commit, replyOf, signal, follow, snapshot, durableThreads, compact, forget })
     })
   )
 }

@@ -292,10 +292,16 @@ const usageOf = (frame: ResultFrame): Option.Option<Usage.Usage> =>
     cacheWriteTokens: Math.max(0, Math.round(usage.cache_creation_input_tokens ?? 0))
   }))
 
+const discardedPreviews = (frames: TurnFrames): ReadonlyArray<ThreadEvent.ThreadEventBody> =>
+  Array.match(frames.previews, {
+    onEmpty: () => [],
+    onNonEmpty: (messageIds) => [Run.PreviewDropped.make({ messageIds, reason: "discarded" })]
+  })
+
 const onResult = (frames: TurnFrames, frame: ResultFrame, at: DateTime.Utc): readonly [TurnFrames, Translated] => [
   { ...frames, pending: [], previews: [], settled: Array.appendAll(frames.settled, Array.map(frames.pending, (reply) => reply.id)) },
   {
-    bodies: Array.map(frames.pending, (reply) => settleReply(frames, reply, at, true)),
+    bodies: [...Array.map(frames.pending, (reply) => settleReply(frames, reply, at, true)), ...discardedPreviews(frames)],
     signals: [],
     ended: Option.some({ outcome: outcomeOf(frame), usage: usageOf(frame), totalCostUsd: Option.fromNullishOr(frame.total_cost_usd) })
   }
@@ -358,6 +364,11 @@ export const TurnTranslator = {
     steers: turn.steers,
     settled: []
   }),
+
+  abandoned: (frames: TurnFrames, at: DateTime.Utc): ReadonlyArray<ThreadEvent.ThreadEventBody> => [
+    ...Array.map(frames.pending, (reply) => settleReply(frames, reply, at, true)),
+    ...discardedPreviews(frames)
+  ],
 
   step: (frames: TurnFrames, raw: unknown, at: DateTime.Utc): readonly [TurnFrames, Translated] =>
     Option.match(decodeFrame(raw), {

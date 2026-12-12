@@ -1,6 +1,7 @@
-import { Actor, Conversation, Ids, MessagePart, Requests, Rpcs, Run, ThreadEvent, ThreadId } from "../protocol/index.ts"
+import { Actor, Conversation, Ids, Message, MessagePart, Requests, Rpcs, Run, ThreadEvent, ThreadId } from "../protocol/index.ts"
 import { assert, describe, it } from "@effect/vitest"
-import { Array, Context, Deferred, Effect, Fiber, Layer, Option, Redacted, Ref, Schema, type Scope, Stream } from "effect"
+import { Array, Context, DateTime, Deferred, Effect, Fiber, Layer, Option, Redacted, Ref, Schema, type Scope, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { SecureRandom } from "effect/crypto"
 import { FakeClaudeSdk } from "../agent/FakeClaudeSdk.ts"
 import { databaseLayer } from "../AssistantLive.ts"
@@ -10,8 +11,11 @@ import { ThreadSessions } from "../session/ThreadSessions.ts"
 import { MessageAnchors } from "../thread/MessageAnchors.ts"
 import { ThreadEventLog } from "../thread/ThreadEventLog.ts"
 import { ThreadStorage } from "../thread/ThreadStorage.ts"
+import { FakeRouterClient } from "../mcp/FakeRouterClient.ts"
+import { ToolDefinitions } from "../tools/ToolDefinitions.ts"
 import { ToolGrants } from "../tools/ToolGrants.ts"
 import { ToolIdentities } from "../tools/ToolIdentities.ts"
+import { PendingSteers } from "./PendingSteers.ts"
 import { ThreadWriter } from "./ThreadWriter.ts"
 
 class GhostHomesProbe extends Context.Service<GhostHomesProbe, {
@@ -44,9 +48,9 @@ const testConfig = Layer.succeed(
 
 const testLayer = ThreadWriter.layer.pipe(
   Layer.provideMerge(Layer.mergeAll(ThreadSessions.layer, SecureRandom.layerWebCrypto, fakeHomes, testConfig)),
-  Layer.provideMerge(Layer.mergeAll(ThreadEventLog.layer, MessageAnchors.layer, ToolGrants.layer)),
+  Layer.provideMerge(Layer.mergeAll(ThreadEventLog.layer, MessageAnchors.layer, ToolGrants.layer, PendingSteers.layer, ToolDefinitions.layer)),
   Layer.provideMerge(ThreadStorage.layer.pipe(Layer.provideMerge(databaseLayer(":memory:")))),
-  Layer.provideMerge(FakeClaudeSdk.layer)
+  Layer.provideMerge(Layer.mergeAll(FakeClaudeSdk.layer, FakeRouterClient.layer))
 )
 
 const test = <E>(name: string, body: () => Effect.Effect<void, E, Layer.Success<typeof testLayer> | Scope.Scope>) =>
@@ -288,7 +292,8 @@ describe("ThreadWriter", () => {
       const late = yield* writer.respond({ commandId: command(3), threadId, requestId, response: DenyResponse.make({ interrupt: false }), by: actor }).pipe(Effect.flip)
       const second = yield* askRouter("call-2")
       const tool = ToolIdentities.of("mcp__router__call_tool", { tool: "budget/summary" })
-      const grant = yield* grants.matching({ tool, toolDefinitionHash: ToolIdentities.definitionHash(tool), threadId })
+      const current = yield* ToolDefinitions.use((definitions) => definitions.current(tool))
+      const grant = yield* grants.matching({ tool, toolDefinitionHash: current.hash, threadId })
       const state = yield* log.snapshot(threadId)
 
       yield* Deferred.succeed(gate, undefined)
@@ -325,5 +330,108 @@ describe("ThreadWriter", () => {
       assert.strictEqual(Array.head(options).pipe(Option.getOrUndefined)?.persistSession, true)
       assert.deepStrictEqual(released, [ghost])
       assert.isFalse(forgotten.meta.created)
+    }))
+
+  test("ends a stopped turn as interrupted when no result arrives within the grace period", () =>
+    Effect.gen(function*() {
+      const sdk = yield* FakeClaudeSdk
+      const writer = yield* ThreadWriter
+
+      yield* sdk.reply([Stream.never])
+      yield* createThread()
+      yield* writer.send(send({ command: 1, message: message(1), text: "first" }))
+      yield* writer.stop({ commandId: command(2), threadId, queue: "hold", caller })
+
+      const waiting = yield* Effect.forkChild(turnsEnded(1))
+
+      yield* TestClock.adjust("16 seconds")
+
+      const [ended] = yield* Fiber.join(waiting)
+
+      assert.deepStrictEqual(ended?.outcome, InterruptedOutcome.make({ by: "person" }))
+    }))
+
+  test("asks again with the change when a granted router tool's definition changes", () =>
+    Effect.gen(function*() {
+      const sdk = yield* FakeClaudeSdk
+      const router = yield* FakeRouterClient
+      const writer = yield* ThreadWriter
+      const budget = { server: "budget", name: "summary" }
+
+      yield* router.define(budget, { name: "summary", description: "The month's budget." })
+      yield* sdk.reply([Stream.never])
+      yield* createThread()
+      yield* writer.send(send({ command: 1, message: message(1), text: "how is the budget" }))
+
+      const first = yield* Effect.forkChild(askRouter("call-1"))
+      const [opened] = yield* bodiesMatching(threadId, Schema.is(Requests.RequestOpened), 1)
+      const firstId = yield* Effect.fromNullishOr(opened?.request.id)
+
+      yield* writer.respond({ commandId: command(2), threadId, requestId: firstId, response: AllowResponse.make({ remember: Ids.ChoiceId.make("thread") }), by: actor })
+      yield* Fiber.join(first)
+      yield* router.define(budget, { name: "summary", description: "The month's budget, with savings goals." })
+      yield* TestClock.adjust("2 minutes")
+
+      const second = yield* Effect.forkChild(askRouter("call-2"))
+      const both = yield* bodiesMatching(threadId, Schema.is(Requests.RequestOpened), 2)
+      const changed = Option.flatMap(Option.fromNullishOr(both[1]?.request.body), Option.liftPredicate(Schema.is(Requests.RequestBody.cases.Permission)))
+      const secondId = yield* Effect.fromNullishOr(both[1]?.request.id)
+
+      yield* writer.respond({ commandId: command(3), threadId, requestId: secondId, response: DenyResponse.make({ interrupt: false }), by: actor })
+      yield* Fiber.join(second)
+
+      assert.deepStrictEqual(Option.map(changed, (body) => body.definitionChanged?.diff), Option.some("Changed: description."))
+    }))
+
+  test("after a restart, withdraws open requests, ends the open turn and re-offers an accepted steer", () =>
+    Effect.gen(function*() {
+      const sdk = yield* FakeClaudeSdk
+      const writer = yield* ThreadWriter
+      const log = yield* ThreadEventLog
+      const steers = yield* PendingSteers
+      const turnId = Ids.TurnId.make("turn_before_restart")
+      const requestId = Ids.RequestId.make("plan:1")
+      const steerParts = [TextPart.make({ type: "text", text: "and also" })] as const
+
+      yield* createThread()
+      yield* log.append({
+        threadId,
+        device: null,
+        initiator: caller.initiator,
+        bodies: [
+          Conversation.MessageSettled.make({
+            message: { id: message(1), parentId: null, turnId, author: Message.Author.cases.Person.make({ userId: Ids.UserId.make("sth") }), parts: [TextPart.make({ type: "text", text: "first" })], createdAt: DateTime.makeUnsafe(0), aborted: false }
+          }),
+          Run.TurnStarted.make({ turnId, answers: [message(1)] }),
+          Requests.RequestOpened.make({
+            request: {
+              id: requestId,
+              origin: Requests.RequestOrigin.cases.Turn.make({ turnId }),
+              anchor: { messageId: null, toolCallId: null },
+              openedAt: DateTime.makeUnsafe(0),
+              channels: ["screen"],
+              mayNotRespond: [],
+              body: Requests.RequestBody.cases.Plan.make({ plan: "Do it", editable: false })
+            }
+          }),
+          Run.TurnSteered.make({ turnId, messageId: message(2) })
+        ]
+      })
+      yield* steers.accept({ threadId, id: message(2), parts: steerParts, caller })
+      yield* sdk.reply([Stream.make(frames.text({ uuid: "entry-2", text: "About that." }), frames.success(0.1))])
+      yield* writer.recover
+
+      const [interrupted, answered] = yield* turnsEnded(2)
+      const [withdrawn] = yield* bodiesMatching(threadId, Schema.is(Requests.RequestWithdrawn), 1)
+      const started = yield* bodiesMatching(threadId, Schema.is(Run.TurnStarted), 2)
+      const prompts = yield* sdk.requests
+      const stillPending = yield* steers.of(threadId)
+
+      assert.deepStrictEqual(interrupted?.outcome, InterruptedOutcome.make({ by: "system" }))
+      assert.deepStrictEqual(answered?.outcome, CompletedOutcome.make({}))
+      assert.deepStrictEqual(withdrawn, Requests.RequestWithdrawn.make({ requestId, reason: "interrupted" }))
+      assert.deepStrictEqual(started[1]?.answers, [message(2)])
+      assert.deepStrictEqual(Array.map(prompts, (prompt) => prompt.prompt), ["and also"])
+      assert.deepStrictEqual(stillPending, [])
     }))
 })

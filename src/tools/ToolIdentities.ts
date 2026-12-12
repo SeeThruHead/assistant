@@ -1,5 +1,4 @@
 import { MessagePart } from "../protocol/index.ts"
-import { createHash } from "node:crypto"
 import { Option, Record, Schema } from "effect"
 import { ShowView } from "../agent/ShowView.ts"
 
@@ -54,6 +53,17 @@ const of = (toolName: string, input: unknown): MessagePart.ToolIdentity => {
 
 const keyOf = (tool: MessagePart.ToolIdentity) => [tool.via?.server ?? "", tool.via?.name ?? "", tool.server ?? "", tool.name].join("|")
 
-const definitionHash = (tool: MessagePart.ToolIdentity) => createHash("sha256").update(keyOf(tool)).digest("hex")
+const ToolKey = Schema.TemplateLiteralParser([Schema.String, "|", Schema.String, "|", Schema.String, "|", Schema.NonEmptyString])
 
-export const ToolIdentities = { of, keyOf, definitionHash }
+const decodeKey = Schema.decodeUnknownOption(ToolKey)
+
+const identityOfKey = ([viaServer, , viaName, , server, , name]: typeof ToolKey.Type): MessagePart.ToolIdentity => ({
+  name,
+  ...(server === "" ? {} : { server }),
+  ...(viaServer === "" || viaName === "" ? {} : { via: { server: viaServer, name: viaName } }),
+  presentation: presentationOf(server === "" ? name : `mcp__${server}__${name}`)
+})
+
+const fromKey = (key: string): Option.Option<MessagePart.ToolIdentity> => Option.map(decodeKey(key), identityOfKey)
+
+export const ToolIdentities = { of, keyOf, fromKey }

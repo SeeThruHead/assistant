@@ -46,6 +46,19 @@ export const threadStorageMigrations = {
         PRIMARY KEY (thread_id, message_id)
       )
     `
+  }),
+  "0004_create_pending_steers": Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+
+    yield* sql`
+      CREATE TABLE pending_steers (
+        thread_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        accepted_at INTEGER NOT NULL,
+        steer TEXT NOT NULL,
+        PRIMARY KEY (thread_id, message_id)
+      )
+    `
   })
 }
 

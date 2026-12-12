@@ -53,6 +53,7 @@ export const ChatRequests = {
     readonly turnId: Ids.TurnId
     readonly tool: MessagePart.ToolIdentity
     readonly toolDefinitionHash: string
+    readonly definitionChanged: Option.Option<{ readonly previousHash: string; readonly diff: string }>
     readonly at: DateTime.Utc
   }): Requests.Request => ({
     id: ChatRequests.idOf(opened.request),
@@ -65,6 +66,7 @@ export const ChatRequests = {
       toolCallId: opened.request.toolCallId,
       tool: opened.tool,
       toolDefinitionHash: opened.toolDefinitionHash,
+      ...Option.match(opened.definitionChanged, { onNone: () => ({}), onSome: (definitionChanged) => ({ definitionChanged }) }),
       title: titleOf(opened.request, opened.tool),
       ...(opened.request.description === undefined ? {} : { description: opened.request.description }),
       input: opened.request.input,

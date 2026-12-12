@@ -48,6 +48,11 @@ export class ToolGrants extends Context.Service<ToolGrants, {
     readonly toolDefinitionHash: string
     readonly threadId: ThreadId.ThreadId
   }): Effect.Effect<Option.Option<typeof Grants.Grant.Type>, ToolGrantsError>
+  forOtherDefinition(call: {
+    readonly tool: MessagePart.ToolIdentity
+    readonly toolDefinitionHash: string
+    readonly threadId: ThreadId.ThreadId
+  }): Effect.Effect<Option.Option<typeof Grants.Grant.Type>, ToolGrantsError>
 }>()("sth-pocket/assistant/tools/ToolGrants") {
   static readonly layer = Layer.effect(
     ToolGrants,
@@ -62,6 +67,22 @@ export class ToolGrants extends Context.Service<ToolGrants, {
               WHERE tool_key = ${toolKey} AND definition_hash = ${hash}
                 AND (scope_kind = 'Account' OR scope_thread_id = ${threadId})
                 AND (expires_at IS NULL OR expires_at > ${now})`
+      })
+
+      const otherDefinitionRows = SqlSchema.findAll({
+        Request: GrantLookup,
+        Result: Schema.Struct({ grant_json: GrantJson }),
+        execute: ({ toolKey, hash, threadId, now }) =>
+          sql`SELECT grant_json FROM tool_grants
+              WHERE tool_key = ${toolKey} AND definition_hash <> ${hash}
+                AND (scope_kind = 'Account' OR scope_thread_id = ${threadId})
+                AND (expires_at IS NULL OR expires_at > ${now})`
+      })
+
+      const lookupOf = Effect.fnUntraced(function*(call: { readonly tool: MessagePart.ToolIdentity; readonly toolDefinitionHash: string; readonly threadId: ThreadId.ThreadId }) {
+        const now = yield* Clock.currentTimeMillis
+
+        return { toolKey: ToolIdentities.keyOf(call.tool), hash: call.toolDefinitionHash, threadId: call.threadId, now }
       })
 
       const grant = Effect.fn("ToolGrants.grant")(
@@ -85,20 +106,23 @@ export class ToolGrants extends Context.Service<ToolGrants, {
 
       const matching = Effect.fn("ToolGrants.matching")(
         function*(call: { readonly tool: MessagePart.ToolIdentity; readonly toolDefinitionHash: string; readonly threadId: ThreadId.ThreadId }) {
-          const now = yield* Clock.currentTimeMillis
-          const rows = yield* matchingRows({
-            toolKey: ToolIdentities.keyOf(call.tool),
-            hash: call.toolDefinitionHash,
-            threadId: call.threadId,
-            now
-          })
+          const rows = yield* matchingRows(yield* lookupOf(call))
 
           return Option.map(Array.head(rows), ({ grant_json }) => grant_json)
         },
         Effect.mapError(grantsFailed)
       )
 
-      return ToolGrants.of({ grant, matching })
+      const forOtherDefinition = Effect.fn("ToolGrants.forOtherDefinition")(
+        function*(call: { readonly tool: MessagePart.ToolIdentity; readonly toolDefinitionHash: string; readonly threadId: ThreadId.ThreadId }) {
+          const rows = yield* otherDefinitionRows(yield* lookupOf(call))
+
+          return Option.map(Array.head(rows), ({ grant_json }) => grant_json)
+        },
+        Effect.mapError(grantsFailed)
+      )
+
+      return ToolGrants.of({ grant, matching, forOtherDefinition })
     })
   )
 }
