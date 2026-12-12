@@ -6,20 +6,23 @@
       "name": "@sth-pocket/assistant",
       "dependencies": {
         "@anthropic-ai/claude-agent-sdk": "0.3.346",
-        "@effect/platform-bun": "4.2.0",
-        "@effect/sql-sqlite-bun": "4.2.0",
+        "@effect/platform-bun": "4.2.1",
+        "@effect/sql-sqlite-bun": "4.2.1",
         "@sth-pocket/protocol": "0.2.0",
         "@sth-pocket/views": "0.2.0",
-        "effect": "4.2.0",
+        "effect": "4.2.1",
         "zod": "^4",
       },
       "devDependencies": {
-        "@effect/vitest": "4.2.0",
+        "@effect/vitest": "4.2.1",
         "@types/bun": "1.4.3",
         "typescript": "5.9.3",
         "vitest": "^5",
       },
     },
+  },
+  "overrides": {
+    "effect": "4.2.1",
   },
   "packages": {
     "@anthropic-ai/claude-agent-sdk": ["@anthropic-ai/claude-agent-sdk@0.3.346", "", { "optionalDependencies": { "@anthropic-ai/claude-agent-sdk-darwin-arm64": "0.3.346", "@anthropic-ai/claude-agent-sdk-darwin-x64": "0.3.346", "@anthropic-ai/claude-agent-sdk-linux-arm64": "0.3.346", "@anthropic-ai/claude-agent-sdk-linux-arm64-musl": "0.3.346", "@anthropic-ai/claude-agent-sdk-linux-x64": "0.3.346", "@anthropic-ai/claude-agent-sdk-linux-x64-musl": "0.3.346", "@anthropic-ai/claude-agent-sdk-win32-arm64": "0.3.346", "@anthropic-ai/claude-agent-sdk-win32-x64": "0.3.346" }, "peerDependencies": { "@anthropic-ai/sdk": ">=0.93.0", "@modelcontextprotocol/sdk": "^1.29.0", "zod": "^4.0.0" } }, "sha512-WLrQu0V0WxareDXVlzk352Cv7Vmuri4GGyUIf1doTs9PfdIuk4zhbN6XzVbrNMJ0KIVIx6te/Fk0QcmPkCx0AQ=="],
@@ -44,13 +47,13 @@
 
     "@babel/runtime": ["@babel/runtime@7.29.19", "", {}, "sha512-+JezpAGYSxs8/Yd+4fNxF/LkLzqd/YXn6RGpTsU4peX1EhXkUUYJ/A4fgEDh74BRCaznV/1jaN7ovUS+xN/Hbg=="],
 
-    "@effect/platform-bun": ["@effect/platform-bun@4.2.0", "", { "dependencies": { "@effect/platform-node-shared": "4.2.0" }, "peerDependencies": { "effect": "^4.2.0" } }, "sha512-cfkZD1TAMFbLqujyMjTrMKiawBS3I6Yaf8piaGXdZvGSyMXYjnGoQaqxi0RB8BG53MWnGnEgprWgQUm/8Rzd9w=="],
+    "@effect/platform-bun": ["@effect/platform-bun@4.2.1", "", { "dependencies": { "@effect/platform-node-shared": "4.2.1" }, "peerDependencies": { "effect": "^4.2.1" } }, "sha512-Qlb5gRX487De7gpTTcBkpBhkLqbX2LLF9PXkXDXu1Ayz6FQ7pmWc6396aa/6tGbf1rcOl5ETlprzsGQXMOflMw=="],
 
-    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.2.0", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.1" }, "peerDependencies": { "effect": "^4.2.0" } }, "sha512-jDUwIMXXv+K0cGVg/3P/rFeDNbmPZw1gMwLBXIl8YWo4tExNtE2BI6fSpiFG2ivF8vQ80ee9IZZ0D2YMoTXIEg=="],
+    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.2.1", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.1" }, "peerDependencies": { "effect": "^4.2.1" } }, "sha512-c2dtjIuXQZ9O5NfizsFnV5ecIDGx/AekcS8dMXT1WVAf+hreBypVyYnpWYjkKqCxaJUqBfFkByJWsm8yruzsMQ=="],
 
-    "@effect/sql-sqlite-bun": ["@effect/sql-sqlite-bun@4.2.0", "", { "peerDependencies": { "effect": "^4.2.0" } }, "sha512-f7xiJa0w5nz7bWCd0fgbHhDjf6Pa9Hd+BCJg9j4J5KPVZR9uk4hgyPVFlyJk6OJeIwRT9Ao/XieF0Xpi6nfMqg=="],
+    "@effect/sql-sqlite-bun": ["@effect/sql-sqlite-bun@4.2.1", "", { "peerDependencies": { "effect": "^4.2.1" } }, "sha512-4IKmlWFNkes1Hz4yX3Rs2pPyH20hztyQWN/0jN2WOPScqEHmrWrbohxOC6EH33bckJ2utQQIiI60nwRF9yJElQ=="],
 
-    "@effect/vitest": ["@effect/vitest@4.2.0", "", { "peerDependencies": { "effect": "^4.2.0", "vitest": ">=5.0.0 <6.0.0" } }, "sha512-Aifs7PrGY+6tSYrUjHsnWsdA/DY3RmPiwom0kIbF4U7pf3KwVPe5OllrBhUTQabdFiS4+trc76rPbPEwQBWIfA=="],
+    "@effect/vitest": ["@effect/vitest@4.2.1", "", { "peerDependencies": { "effect": "^4.2.1", "vitest": ">=5.0.0 <6.0.0" } }, "sha512-7F/u/v1xbegPssiyTjGUzpFe2U0V/+jJ4I0KgPPjdc4HNHb35fDPJBWd57Ok8GdT2EDF9n8DIa6EHMcFCCFQfg=="],
 
     "@hono/node-server": ["@hono/node-server@2.1.11", "", { "peerDependencies": { "hono": "^4 || ^5.0.0-0" } }, "sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog=="],
 
@@ -164,7 +167,7 @@
 
     "ee-first": ["ee-first@1.1.1", "", {}, "sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow=="],
 
-    "effect": ["effect@4.2.0", "", {}, "sha512-F5lnrhVrAME4UWzeguo4Wi7PEKzWB9hLWa23FU1ZN5j3mY0EgJkLw0Oi+7Xu06IS+ek6Lyhop1lT3mN0+f6yvQ=="],
+    "effect": ["effect@4.2.1", "", {}, "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw=="],
 
     "encodeurl": ["encodeurl@2.0.3", "", {}, "sha512-mIteYONiEfc4xWf2F1WXovh1c8npzS00vNeiUPdwFF+QlVJni+gNvpQltLMQhob8rew/bWWc/bGTuUr0EUGt0w=="],
 
