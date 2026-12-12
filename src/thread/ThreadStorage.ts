@@ -59,6 +59,28 @@ export const threadStorageMigrations = {
         PRIMARY KEY (thread_id, message_id)
       )
     `
+  }),
+  "0006_create_chat_files": Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient
+
+    yield* sql`
+      CREATE TABLE chat_files (
+        file_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        media_type TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        completed INTEGER NOT NULL DEFAULT 0
+      )
+    `
+    yield* sql`
+      CREATE TABLE chat_file_chunks (
+        file_id TEXT NOT NULL,
+        offset INTEGER NOT NULL,
+        bytes BLOB NOT NULL,
+        PRIMARY KEY (file_id, offset)
+      )
+    `
   })
 }
 

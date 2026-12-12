@@ -10,6 +10,8 @@ Environment=PATH=%h/.proto/shims:%h/.local/bin:/home/linuxbrew/.linuxbrew/bin:/u
 Environment=STH_POCKET_ASSISTANT_HOME=%h/.local/share/sth-pocket/assistant
 Environment=POCKET_URL=ws://127.0.0.1:8795
 Environment=POCKET_AGENT_TOKEN_FILE=%h/.config/sth-pocket/assistant-token
+Environment=STH_POCKET_ASSISTANT_WEB_HOST=127.0.0.1
+Environment=STH_POCKET_ASSISTANT_WEB_PORT=8798
 Restart=on-failure
 RestartSec=10
 

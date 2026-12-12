@@ -167,6 +167,7 @@ export class ThreadEventLog extends Context.Service<ThreadEventLog, {
   >
   snapshot(threadId: ThreadId.ThreadId): Effect.Effect<ThreadState.ThreadState, ThreadEventLogError>
   readonly durableThreads: Effect.Effect<ReadonlyArray<ThreadId.ThreadId>, ThreadEventLogError>
+  readonly changedThreads: Stream.Stream<ThreadId.ThreadId>
   compact(threadId: ThreadId.ThreadId): Effect.Effect<void, ThreadEventLogError>
   forget(threadId: ThreadId.GhostThreadId): Effect.Effect<void, ThreadEventLogError>
 }>()("sth-pocket/assistant/thread/ThreadEventLog") {
@@ -340,7 +341,9 @@ export class ThreadEventLog extends Context.Service<ThreadEventLog, {
         Effect.withSpan("ThreadEventLog.durableThreads")
       )
 
-      return ThreadEventLog.of({ append, commit, replyOf, signal, follow, snapshot, durableThreads, compact, forget })
+      const changedThreads = Stream.fromPubSub(appended).pipe(Stream.map((event) => event.threadId))
+
+      return ThreadEventLog.of({ append, commit, replyOf, signal, follow, snapshot, durableThreads, changedThreads, compact, forget })
     })
   )
 }

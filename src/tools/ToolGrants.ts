@@ -1,4 +1,4 @@
-import { Grants, MessagePart, ThreadId } from "../protocol/index.ts"
+import { Grants, type Ids, MessagePart, ThreadId } from "../protocol/index.ts"
 import { Array, Clock, Context, Effect, Layer, Match, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { ToolIdentities } from "./ToolIdentities.ts"
@@ -21,6 +21,8 @@ const scopeThreadOf = (scope: typeof Grants.GrantScope.Type): string | null =>
     Group: () => null,
     Account: () => null
   })
+
+const sameScope = Schema.toEquivalence(Grants.GrantScope)
 
 export const toolGrantsMigrations = {
   "0003_create_tool_grants": Effect.gen(function*() {
@@ -53,6 +55,8 @@ export class ToolGrants extends Context.Service<ToolGrants, {
     readonly toolDefinitionHash: string
     readonly threadId: ThreadId.ThreadId
   }): Effect.Effect<Option.Option<typeof Grants.Grant.Type>, ToolGrantsError>
+  list(scope: typeof Grants.GrantScope.Type | undefined): Effect.Effect<ReadonlyArray<typeof Grants.Grant.Type>, ToolGrantsError>
+  revoke(grantId: typeof Ids.GrantId.Type): Effect.Effect<boolean, ToolGrantsError>
 }>()("sth-pocket/assistant/tools/ToolGrants") {
   static readonly layer = Layer.effect(
     ToolGrants,
@@ -122,7 +126,32 @@ export class ToolGrants extends Context.Service<ToolGrants, {
         Effect.mapError(grantsFailed)
       )
 
-      return ToolGrants.of({ grant, matching, forOtherDefinition })
+      const allRows = SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: Schema.Struct({ grant_json: GrantJson }),
+        execute: () => sql`SELECT grant_json FROM tool_grants ORDER BY rowid`
+      })
+
+      const list = Effect.fn("ToolGrants.list")(
+        function*(scope: typeof Grants.GrantScope.Type | undefined) {
+          const rows = yield* allRows(undefined)
+          const grants = Array.map(rows, ({ grant_json }) => grant_json)
+
+          return scope === undefined ? grants : Array.filter(grants, (granted) => sameScope(granted.scope, scope))
+        },
+        Effect.mapError(grantsFailed)
+      )
+
+      const revoke = Effect.fn("ToolGrants.revoke")(
+        function*(grantId: typeof Ids.GrantId.Type) {
+          const removed = yield* sql<{ readonly grant_id: string }>`DELETE FROM tool_grants WHERE grant_id = ${grantId} RETURNING grant_id`
+
+          return removed.length > 0
+        },
+        Effect.mapError(grantsFailed)
+      )
+
+      return ToolGrants.of({ grant, matching, forOtherDefinition, list, revoke })
     })
   )
 }

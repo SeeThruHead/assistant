@@ -73,6 +73,7 @@ type TurnPlan = {
   readonly session: ThreadSession
   readonly prompt: Option.Option<SessionPrompt>
   readonly stopDeadline: Deferred.Deferred<void>
+  readonly ended: Deferred.Deferred<void>
 }
 
 type LiveTurn = {
@@ -484,7 +485,8 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
           answers: opening.answers,
           session: yield* openSession(runtime, opening.start),
           prompt: opening.prompt,
-          stopDeadline: yield* Deferred.make<void>()
+          stopDeadline: yield* Deferred.make<void>(),
+          ended: yield* Deferred.make<void>()
         }
 
         yield* Ref.set(runtime.live, Option.some({ plan, stop: Option.none() }))
@@ -694,7 +696,7 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
           ])
           yield* appendAs(runtime, TurnBodies.assistant, [...cutOff, ...steers.bodies, ...withdrawn, ended])
           yield* keepSteers(runtime, steers.survives)
-          yield* Effect.orDie(log.compact(runtime.threadId))
+          yield* Deferred.succeed(live.plan.ended, undefined)
 
           return yield* nextTurn(runtime)
         }).pipe(Effect.orDie))
@@ -874,11 +876,15 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
       }
 
       const stop = Effect.fn("ThreadWriter.stop")(function*(command: Stop) {
-        yield* once(command, () => Effect.void, Effect.fnUntraced(function*(runtime) {
+        const stopping = yield* once(command, () => Effect.succeed(Option.none<Deferred.Deferred<void>>()), Effect.fnUntraced(function*(runtime) {
           const state = yield* createdThread(command.threadId)
           const live = yield* Ref.get(runtime.live)
 
-          if (Option.isNone(live)) return
+          if (Option.isNone(live)) {
+            yield* commitAs(runtime, command, [stopQueue(state, command.queue)], null)
+
+            return Option.none<Deferred.Deferred<void>>()
+          }
 
           const survivors = yield* live.value.plan.session.interrupt.pipe(
             Effect.catch((error) => Effect.as(Effect.logWarning("The SDK did not take the interrupt", error), []))
@@ -891,7 +897,11 @@ export class ThreadWriter extends Context.Service<ThreadWriter, {
             Effect.andThen(Effect.sleep(stopGrace), Deferred.succeed(live.value.plan.stopDeadline, undefined)),
             runtime.scope
           )
+
+          return Option.some(live.value.plan.ended)
         }))
+
+        yield* Option.match(stopping, { onNone: () => Effect.void, onSome: Deferred.await })
       })
 
       const resumeQueue = Effect.fn("ThreadWriter.resumeQueue")(function*(command: { readonly commandId: Ids.CommandId; readonly threadId: ThreadId.ThreadId; readonly caller: Caller }) {
