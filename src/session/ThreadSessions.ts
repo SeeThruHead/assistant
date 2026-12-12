@@ -96,13 +96,14 @@ const contentBlock = (part: UserPart): ContentBlockParam =>
 
 const userMessage = Effect.fnUntraced(function*(prompt: SessionPrompt) {
   const uuid = yield* Effect.orDie(sdkUuidOf(prompt.message))
-
-  return {
+  const message: SDKUserMessage = {
     type: "user",
     message: { role: "user", content: Array.map(prompt.parts, contentBlock) },
     parent_tool_use_id: null,
     uuid
-  } satisfies SDKUserMessage
+  }
+
+  return message
 })
 
 export class ThreadSessions extends Context.Service<ThreadSessions, {

@@ -1,0 +1,75 @@
+import { assert, describe, it } from "@effect/vitest"
+import { Array, DateTime, Option, Schema } from "effect"
+import { MessageId, MessageSettled, ToolCallId, ToolStatus, TurnId, TurnOutcome } from "../protocol/ChatProtocol.ts"
+import { type Translated, type TurnFrames, TurnTranslator } from "./TurnTranslator.ts"
+
+const at = DateTime.makeUnsafe(0)
+
+const isSettled = Schema.is(MessageSettled)
+
+const [Succeeded, , , Interrupted] = ToolStatus.members
+
+const [, , , LimitReached] = TurnOutcome.members
+
+const toolCall = (uuid: string) => ({
+  type: "assistant",
+  parent_tool_use_id: null,
+  uuid,
+  message: {
+    id: `msg_${uuid}`,
+    content: [{ type: "text", text: "Looking." }, { type: "tool_use", id: "call-1", name: "Bash", input: { command: "ls" } }]
+  }
+})
+
+const toolResult = {
+  type: "user",
+  parent_tool_use_id: null,
+  message: { content: [{ type: "tool_result", tool_use_id: "call-1", content: "a.txt" }] }
+}
+
+const outOfSteps = { type: "result", subtype: "error_max_turns", is_error: true }
+
+type Run = { readonly frames: TurnFrames; readonly outputs: ReadonlyArray<Translated> }
+
+const run = (raws: ReadonlyArray<unknown>): Run =>
+  Array.reduce(raws, { frames: TurnTranslator.start({ turnId: TurnId.make("turn-1"), chainEnd: null, steers: {} }), outputs: [] }, (ran: Run, raw) => {
+    const [frames, translated] = TurnTranslator.step(ran.frames, raw, at)
+
+    return { frames, outputs: Array.append(ran.outputs, translated) }
+  })
+
+const settledMessages = (outputs: ReadonlyArray<Translated>) =>
+  Array.map(Array.filter(Array.flatMap(outputs, (output) => output.bodies), isSettled), (body) => body.message)
+
+describe("TurnTranslator", () => {
+  it("holds a reply that calls a tool until the tool's result arrives, then settles it with the outcome", () => {
+    const { frames, outputs } = run([toolCall("entry-1"), toolResult])
+    const [settled] = settledMessages(outputs)
+
+    assert.deepStrictEqual(settledMessages(Array.take(outputs, 1)), [])
+    assert.deepStrictEqual(settled?.parts[1], {
+      type: "tool",
+      toolCallId: ToolCallId.make("call-1"),
+      tool: { name: "Bash", presentation: "shell" },
+      params: { command: "ls" },
+      status: Succeeded.make({ result: "a.txt" })
+    })
+    assert.deepStrictEqual(frames.settled, [MessageId.make("entry-1")])
+  })
+
+  it("settles a reply still waiting on a tool as aborted when the turn ends, and maps the step limit", () => {
+    const { outputs } = run([toolCall("entry-1"), outOfSteps])
+    const [settled] = settledMessages(outputs)
+    const ended = Array.findFirst(outputs, (output) => Option.isSome(output.ended)).pipe(Option.flatMap((output) => output.ended))
+
+    assert.isTrue(settled?.aborted)
+    assert.deepStrictEqual(settled?.parts[1], {
+      type: "tool",
+      toolCallId: ToolCallId.make("call-1"),
+      tool: { name: "Bash", presentation: "shell" },
+      params: { command: "ls" },
+      status: Interrupted.make({})
+    })
+    assert.deepStrictEqual(Option.map(ended, (end) => end.outcome), Option.some(LimitReached.make({ limit: "modelSteps" })))
+  })
+})
