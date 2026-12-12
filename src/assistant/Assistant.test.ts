@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { ViewTree } from "@sth-pocket/protocol"
 import { Context, Effect, Layer, Redacted, Schema, type Scope, Stream } from "effect"
+import { SecureRandom } from "effect/crypto"
 import { Agent } from "../agent/Agent.ts"
 import { ClaudeSdkError } from "../agent/ClaudeSdk.ts"
 import { FakeClaudeSdk, sdkMessages } from "../agent/FakeClaudeSdk.ts"
@@ -12,6 +13,8 @@ import { ConversationId, SessionId, TurnId } from "../conversation/Conversation.
 import { ConversationEvent } from "../conversation/ConversationEvent.ts"
 import { ConversationLog } from "../conversation/ConversationLog.ts"
 import { TurnHistory } from "../conversation/TurnHistory.ts"
+import { SessionRequests } from "../session/SessionRequests.ts"
+import { ThreadSessions } from "../session/ThreadSessions.ts"
 import { Assistant } from "./Assistant.ts"
 
 const testConfig = Layer.succeed(
@@ -29,14 +32,18 @@ const sharedServices = Layer.mergeAll(ConversationLog.layer, FakeClaudeSdk.layer
   Layer.provideMerge(databaseLayer(":memory:"))
 )
 
-const assistantLayer = Assistant.layer.pipe(Layer.provide(Agent.layer))
+const assistantLayer = Assistant.layer.pipe(
+  Layer.provide(Agent.layer),
+  Layer.provide([ThreadSessions.layer, SecureRandom.layerWebCrypto]),
+  Layer.provide(SessionRequests.refuseAll)
+)
 
 const test = <E>(
   name: string,
   body: () => Effect.Effect<void, E, Layer.Success<typeof sharedServices> | Scope.Scope>
 ) => it.effect(name, () => body().pipe(Effect.provide(sharedServices)))
 
-const startAssistant =Layer.build(assistantLayer).pipe(Effect.map(Context.get(Assistant)))
+const startAssistant = Layer.build(assistantLayer).pipe(Effect.map(Context.get(Assistant)))
 
 const conversation = ConversationId.make("chat")
 
@@ -118,18 +125,21 @@ describe("Assistant", () => {
       assert.isUndefined(request?.options.resume)
     }))
 
-  test("resumes the conversation's SDK session on the next turn", () =>
+  test("sends the conversation's next turn into the SDK session that is already open", () =>
     Effect.gen(function*() {
       const sdk = yield* FakeClaudeSdk
       const assistant = yield* startAssistant
 
       yield* sdk.reply([Stream.fromIterable(budgetAnswer), Stream.make(sdkMessages.textDelta("Sure."), sdkMessages.success)])
       yield* ask(assistant, { id: "t1", text: "budget?" })
-      yield* ask(assistant, { id: "t2", text: "and last month?" })
 
+      const second = yield* ask(assistant, { id: "t2", text: "and last month?" })
       const requests = yield* sdk.requests
+      const opened = yield* sdk.opened
 
-      assert.strictEqual(requests[1]?.options.resume, "session-1")
+      assert.deepStrictEqual(second, [AnswerPart.cases.TextDelta.make({ text: "Sure." })])
+      assert.deepStrictEqual(requests.map((request) => request.prompt), ["budget?", "and last month?"])
+      assert.strictEqual(opened.length, 1)
     }))
 
   test("replays an answered turn from the log instead of asking again", () =>
@@ -189,6 +199,10 @@ describe("Assistant", () => {
         AnswerPart.cases.Failed.make({ message: "The Claude Agent SDK failed: socket closed" })
       ])
       assert.deepStrictEqual(retried, [AnswerPart.cases.TextDelta.make({ text: "Here it is." })])
+
+      const opened = yield* sdk.opened
+
+      assert.strictEqual(opened.length, 2)
     }))
 
   test("reports an error result from the agent as a Failed part", () =>

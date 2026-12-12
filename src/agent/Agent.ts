@@ -1,8 +1,11 @@
 import type { Options } from "@anthropic-ai/claude-agent-sdk"
 import { Context, Effect, Layer, Option, Redacted, Schema, Stream } from "effect"
+import { SecureRandom } from "effect/crypto"
 import { AssistantConfig } from "../config/AssistantConfig.ts"
 import type { SessionId } from "../conversation/Conversation.ts"
-import { ClaudeSdk } from "./ClaudeSdk.ts"
+import { SessionStart } from "../session/SessionStart.ts"
+import { ThreadSessions } from "../session/ThreadSessions.ts"
+import { MessageId, type ThreadId } from "../thread/Thread.ts"
 import { type AgentEvent, SdkMessage } from "./SdkMessage.ts"
 import { ShowView } from "./ShowView.ts"
 import { systemPrompt } from "./systemPrompt.ts"
@@ -13,8 +16,17 @@ export class AgentFailed extends Schema.TaggedError<AgentFailed>()("AgentFailed"
 
 const codeModeTools = ["Bash", "Read", "Write", "Edit", "Glob", "Grep"]
 
+const decodeMessageId = Schema.decodeUnknownEffect(MessageId)
+
+const startFrom = (session: Option.Option<SessionId>) =>
+  Option.match(session, {
+    onNone: () => SessionStart.cases.Fresh.make({}),
+    onSome: (resumed) => SessionStart.cases.Resume.make({ session: resumed })
+  })
+
 export class Agent extends Context.Service<Agent, {
   answer(request: {
+    readonly thread: ThreadId
     readonly prompt: string
     readonly session: Option.Option<SessionId>
   }): Stream.Stream<AgentEvent, AgentFailed>
@@ -22,10 +34,11 @@ export class Agent extends Context.Service<Agent, {
   static readonly layer = Layer.effect(
     Agent,
     Effect.gen(function*() {
-      const sdk = yield* ClaudeSdk
+      const sessions = yield* ThreadSessions
       const config = yield* AssistantConfig
+      const random = yield* SecureRandom.SecureRandom
 
-      const optionsFor = (session: Option.Option<SessionId>): Options => ({
+      const sessionOptions = (): Options => ({
         model: config.model,
         systemPrompt,
         cwd: config.workDirectory,
@@ -44,12 +57,23 @@ export class Agent extends Context.Service<Agent, {
             headers: { Authorization: `Bearer ${Redacted.value(config.router.token)}` }
           },
           [ShowView.serverName]: ShowView.server()
-        },
-        ...Option.match(session, { onNone: () => ({}), onSome: (resume) => ({ resume }) })
+        }
       })
 
-      const answer = (request: { readonly prompt: string; readonly session: Option.Option<SessionId> }) =>
-        sdk.query({ prompt: request.prompt, options: optionsFor(request.session) }).pipe(
+      const turnFrames = Effect.fnUntraced(function*(request: AnswerRequest) {
+        const session = yield* sessions.session({
+          thread: request.thread,
+          start: startFrom(request.session),
+          newSessionOptions: sessionOptions
+        })
+        const uuid = yield* random.uuidV4()
+        const message = yield* Effect.orDie(decodeMessageId(uuid))
+
+        return session.turn({ message, text: request.prompt })
+      })
+
+      const answer = (request: AnswerRequest) =>
+        Stream.unwrap(turnFrames(request)).pipe(
           Stream.mapAccum(SdkMessage.noOpenToolCalls, SdkMessage.toAgentEvents),
           Stream.mapError((error) => new AgentFailed({ message: `The Claude Agent SDK failed: ${error.cause}` }))
         )
@@ -58,3 +82,5 @@ export class Agent extends Context.Service<Agent, {
     })
   )
 }
+
+type AnswerRequest = Parameters<Agent["Service"]["answer"]>[0]
