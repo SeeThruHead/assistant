@@ -1,20 +1,20 @@
+import { Ids, Rpcs, Run } from "../protocol/index.ts"
 import { Array, Match, Option } from "effect"
-import type { MessageId, QueueEdit, QueueItem } from "../protocol/ChatProtocol.ts"
 
 export type EditedQueue = {
-  readonly queue: ReadonlyArray<QueueItem>
-  readonly sendNow: Option.Option<QueueItem>
+  readonly queue: ReadonlyArray<Run.QueueItem>
+  readonly sendNow: Option.Option<Run.QueueItem>
 }
 
-const without = (queue: ReadonlyArray<QueueItem>, id: MessageId) => Array.filter(queue, (item) => item.id !== id)
+const without = (queue: ReadonlyArray<Run.QueueItem>, id: Ids.MessageId) => Array.filter(queue, (item) => item.id !== id)
 
-const insertedAt = (queue: ReadonlyArray<QueueItem>, item: QueueItem, index: number) => [
+const insertedAt = (queue: ReadonlyArray<Run.QueueItem>, item: Run.QueueItem, index: number) => [
   ...Array.take(queue, index),
   item,
   ...Array.drop(queue, index)
 ]
 
-const edited = (queue: ReadonlyArray<QueueItem>, edit: QueueEdit, item: QueueItem): EditedQueue =>
+const edited = (queue: ReadonlyArray<Run.QueueItem>, edit: Rpcs.QueueEdit, item: Run.QueueItem): EditedQueue =>
   Match.valueTags(edit, {
     Remove: ({ id }) => ({ queue: without(queue, id), sendNow: Option.none() }),
     Replace: ({ id, parts }) => ({
@@ -26,6 +26,6 @@ const edited = (queue: ReadonlyArray<QueueItem>, edit: QueueEdit, item: QueueIte
   })
 
 export const QueueEdits = {
-  apply: (queue: ReadonlyArray<QueueItem>, edit: QueueEdit): Option.Option<EditedQueue> =>
+  apply: (queue: ReadonlyArray<Run.QueueItem>, edit: Rpcs.QueueEdit): Option.Option<EditedQueue> =>
     Option.map(Array.findFirst(queue, (item) => item.id === edit.id), (item) => edited(queue, edit, item))
 }

@@ -1,3 +1,4 @@
+import { Ids, MessagePart, ThreadId } from "../protocol/index.ts"
 import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import {
   Array,
@@ -20,15 +21,14 @@ import {
 import type { LazyArg } from "effect/Function"
 import { ClaudeSdk, ClaudeSdkError } from "../agent/ClaudeSdk.ts"
 import { SessionId } from "../conversation/Conversation.ts"
-import { ClientMessageId, type ThreadId, UserPart } from "../protocol/ChatProtocol.ts"
 import { type Anchor, TranscriptUuid } from "../thread/Thread.ts"
 import { SdkCallbacks } from "./SdkCallbacks.ts"
 import type { ElicitationDecision, ElicitationRequest, PermissionDecision, PermissionRequest } from "./SessionRequests.ts"
 import { resumeOptions, type SessionStart } from "./SessionStart.ts"
 
 export const SessionPrompt = Schema.Struct({
-  message: ClientMessageId,
-  parts: Schema.NonEmptyArray(UserPart)
+  message: Ids.ClientMessageId,
+  parts: Schema.NonEmptyArray(MessagePart.UserPart)
 })
 
 export type SessionPrompt = typeof SessionPrompt.Type
@@ -64,7 +64,7 @@ const InterruptReceipt = Schema.UndefinedOr(Schema.Struct({ still_queued: Schema
 
 const decodeInterruptReceipt = Schema.decodeUnknownEffect(InterruptReceipt)
 
-const decodeClientMessageId = Schema.decodeUnknownOption(ClientMessageId)
+const decodeClientMessageId = Schema.decodeUnknownOption(Ids.ClientMessageId)
 
 const SdkUuid = Schema.TemplateLiteral([
   Schema.String,
@@ -82,7 +82,7 @@ const sdkUuidOf = Schema.decodeUnknownEffect(SdkUuid)
 
 const quoted = (text: string) => Array.join(Array.map(text.split("\n"), (line) => `> ${line}`), "\n")
 
-const contentBlock = (part: UserPart): ContentBlockParam =>
+const contentBlock = (part: MessagePart.UserPart): ContentBlockParam =>
   Match.value(part).pipe(
     Match.discriminatorsExhaustive("type")({
       text: ({ text }): ContentBlockParam => ({ type: "text", text }),
@@ -108,7 +108,7 @@ const userMessage = Effect.fnUntraced(function*(prompt: SessionPrompt) {
 
 export class ThreadSessions extends Context.Service<ThreadSessions, {
   session(request: {
-    readonly threadId: ThreadId
+    readonly threadId: ThreadId.ThreadId
     readonly start: SessionStart
     readonly newSessionOptions: LazyArg<Options>
     readonly environment: Record<string, string>
@@ -120,10 +120,10 @@ export class ThreadSessions extends Context.Service<ThreadSessions, {
     turn(prompt: SessionPrompt): Stream.Stream<unknown, ClaudeSdkError>
     readonly queuedTurn: Stream.Stream<unknown, ClaudeSdkError>
     steer(prompt: SessionPrompt): Effect.Effect<void, ClaudeSdkError>
-    readonly interrupt: Effect.Effect<ReadonlyArray<ClientMessageId>, ClaudeSdkError>
+    readonly interrupt: Effect.Effect<ReadonlyArray<typeof Ids.ClientMessageId.Type>, ClaudeSdkError>
     readonly anchor: Effect.Effect<Option.Option<Anchor>>
   }>
-  close(threadId: ThreadId): Effect.Effect<void>
+  close(threadId: ThreadId.ThreadId): Effect.Effect<void>
 }>()("sth-pocket/assistant/session/ThreadSessions") {
   static readonly layer = Layer.effect(
     ThreadSessions,
@@ -131,7 +131,7 @@ export class ThreadSessions extends Context.Service<ThreadSessions, {
       const sdk = yield* ClaudeSdk
       const context = yield* Effect.context<never>()
       const sessionsScope = yield* Effect.scope
-      const openSessions = yield* SynchronizedRef.make(HashMap.empty<ThreadId, OpenSession>())
+      const openSessions = yield* SynchronizedRef.make(HashMap.empty<ThreadId.ThreadId, OpenSession>())
 
       const openSession = Effect.fnUntraced(function*(request: SessionRequest) {
         const input = yield* Queue.unbounded<SDKUserMessage>()
@@ -223,7 +223,7 @@ export class ThreadSessions extends Context.Service<ThreadSessions, {
         })
 
       const replaceSession = Effect.fnUntraced(function*(
-        sessions: HashMap.HashMap<ThreadId, OpenSession>,
+        sessions: HashMap.HashMap<ThreadId.ThreadId, OpenSession>,
         request: SessionRequest
       ) {
         yield* closeStale(HashMap.get(sessions, request.threadId))
@@ -235,7 +235,7 @@ export class ThreadSessions extends Context.Service<ThreadSessions, {
       })
 
       const reuseOrOpen = Effect.fnUntraced(function*(
-        sessions: HashMap.HashMap<ThreadId, OpenSession>,
+        sessions: HashMap.HashMap<ThreadId.ThreadId, OpenSession>,
         request: SessionRequest
       ) {
         const live = yield* liveSession(HashMap.get(sessions, request.threadId))
@@ -250,7 +250,7 @@ export class ThreadSessions extends Context.Service<ThreadSessions, {
         return yield* SynchronizedRef.modifyEffect(openSessions, (sessions) => reuseOrOpen(sessions, request))
       })
 
-      const close = Effect.fn("ThreadSessions.close")(function*(threadId: ThreadId) {
+      const close = Effect.fn("ThreadSessions.close")(function*(threadId: ThreadId.ThreadId) {
         yield* SynchronizedRef.updateEffect(openSessions, (sessions) =>
           Effect.as(closeStale(HashMap.get(sessions, threadId)), HashMap.remove(sessions, threadId)))
       })

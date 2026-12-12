@@ -1,6 +1,6 @@
+import { Grants, MessagePart, ThreadId } from "../protocol/index.ts"
 import { Array, Clock, Context, Effect, Layer, Match, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
-import { Grant, type GrantScope, ThreadId, type ToolIdentity } from "../protocol/ChatProtocol.ts"
 import { ToolIdentities } from "./ToolIdentities.ts"
 
 export class ToolGrantsError extends Schema.TaggedError<ToolGrantsError>()("ToolGrantsError", {
@@ -9,13 +9,13 @@ export class ToolGrantsError extends Schema.TaggedError<ToolGrantsError>()("Tool
 
 const grantsFailed = (cause: unknown) => new ToolGrantsError({ cause })
 
-const GrantJson = Schema.fromJsonString(Grant)
+const GrantJson = Schema.fromJsonString(Grants.Grant)
 
 const encodeGrant = Schema.encodeEffect(GrantJson)
 
-const GrantLookup = Schema.Struct({ toolKey: Schema.String, hash: Schema.String, threadId: ThreadId, now: Schema.Number })
+const GrantLookup = Schema.Struct({ toolKey: Schema.String, hash: Schema.String, threadId: ThreadId.ThreadId, now: Schema.Number })
 
-const scopeThreadOf = (scope: GrantScope): string | null =>
+const scopeThreadOf = (scope: typeof Grants.GrantScope.Type): string | null =>
   Match.valueTags(scope, {
     Thread: ({ threadId }) => threadId,
     Group: () => null,
@@ -42,12 +42,12 @@ export const toolGrantsMigrations = {
 }
 
 export class ToolGrants extends Context.Service<ToolGrants, {
-  grant(grant: Grant): Effect.Effect<void, ToolGrantsError>
+  grant(grant: typeof Grants.Grant.Type): Effect.Effect<void, ToolGrantsError>
   matching(call: {
-    readonly tool: ToolIdentity
+    readonly tool: MessagePart.ToolIdentity
     readonly toolDefinitionHash: string
-    readonly threadId: ThreadId
-  }): Effect.Effect<Option.Option<Grant>, ToolGrantsError>
+    readonly threadId: ThreadId.ThreadId
+  }): Effect.Effect<Option.Option<typeof Grants.Grant.Type>, ToolGrantsError>
 }>()("sth-pocket/assistant/tools/ToolGrants") {
   static readonly layer = Layer.effect(
     ToolGrants,
@@ -65,7 +65,7 @@ export class ToolGrants extends Context.Service<ToolGrants, {
       })
 
       const grant = Effect.fn("ToolGrants.grant")(
-        function*(granted: Grant) {
+        function*(granted: typeof Grants.Grant.Type) {
           const grantJson = yield* encodeGrant(granted)
 
           yield* sql`INSERT INTO tool_grants ${
@@ -84,7 +84,7 @@ export class ToolGrants extends Context.Service<ToolGrants, {
       )
 
       const matching = Effect.fn("ToolGrants.matching")(
-        function*(call: { readonly tool: ToolIdentity; readonly toolDefinitionHash: string; readonly threadId: ThreadId }) {
+        function*(call: { readonly tool: MessagePart.ToolIdentity; readonly toolDefinitionHash: string; readonly threadId: ThreadId.ThreadId }) {
           const now = yield* Clock.currentTimeMillis
           const rows = yield* matchingRows({
             toolKey: ToolIdentities.keyOf(call.tool),

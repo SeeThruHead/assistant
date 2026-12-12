@@ -1,6 +1,6 @@
+import { ThreadId } from "../protocol/index.ts"
 import type { CanUseTool, ElicitationResult, OnElicitation, PermissionResult } from "@anthropic-ai/claude-agent-sdk"
 import { Array, type Context, Effect, Exit, Schema } from "effect"
-import type { ThreadId } from "../protocol/ChatProtocol.ts"
 import {
   ElicitationDecision,
   ElicitationRequest,
@@ -44,7 +44,7 @@ const settled = <A>(withdrawn: A) => (exit: Exit.Exit<A>): A =>
 
 export const SdkCallbacks = {
   of: (bridge: {
-    readonly threadId: ThreadId
+    readonly threadId: ThreadId.ThreadId
     readonly requests: {
       permission(request: PermissionRequest): Effect.Effect<PermissionDecision>
       elicitation(request: ElicitationRequest): Effect.Effect<ElicitationDecision>

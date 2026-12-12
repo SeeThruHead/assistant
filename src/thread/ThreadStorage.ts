@@ -1,7 +1,7 @@
+import { ThreadId } from "../protocol/index.ts"
 import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-bun"
 import { Context, Effect, Layer } from "effect"
 import { Migrator, SqlClient } from "effect/sql"
-import { ThreadId } from "../protocol/ChatProtocol.ts"
 
 export const threadStorageMigrations = {
   "0002_create_thread_tables": Effect.gen(function*() {
@@ -67,7 +67,7 @@ export class ThreadStorage extends Context.Service<ThreadStorage, {
     })
   )
 
-  static readonly storeOf = <A>(threadId: ThreadId, stores: { readonly durable: A; readonly volatile: A }): A =>
+  static readonly storeOf = <A>(threadId: ThreadId.ThreadId, stores: { readonly durable: A; readonly volatile: A }): A =>
     ThreadId.kind(threadId) === "ghost" ? stores.volatile : stores.durable
 
   static readonly build = <A, E>(

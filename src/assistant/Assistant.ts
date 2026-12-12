@@ -1,3 +1,4 @@
+import { ThreadId } from "../protocol/index.ts"
 import { Cause, Context, Duration, Effect, Layer, Queue, RcMap, Result, Stream } from "effect"
 import { AnswerPart } from "../answer/AnswerPart.ts"
 import { Agent } from "../agent/Agent.ts"
@@ -6,7 +7,6 @@ import type { ConversationId, Turn, TurnId } from "../conversation/Conversation.
 import { ConversationEvent } from "../conversation/ConversationEvent.ts"
 import { ConversationLog, type ConversationLogError } from "../conversation/ConversationLog.ts"
 import { TurnHistory } from "../conversation/TurnHistory.ts"
-import { PersistentThreadId } from "../protocol/ChatProtocol.ts"
 
 type PendingTurn = {
   readonly turn: Turn
@@ -55,7 +55,7 @@ export class Assistant extends Context.Service<Assistant, {
 
           const turnEnded = log.append({ conversation, event: ConversationEvent.cases.TurnEnded.make({ turnId: turn.id }) })
 
-          return agent.answer({ threadId: PersistentThreadId.make(conversation), prompt: turn.text, session }).pipe(
+          return agent.answer({ threadId: ThreadId.PersistentThreadId.make(conversation), prompt: turn.text, session }).pipe(
             Stream.catch(agentFailed),
             Stream.tap(recordAgentEvent(conversation, turn.id)),
             Stream.filterMap(partOf),

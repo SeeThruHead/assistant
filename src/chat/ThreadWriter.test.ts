@@ -1,30 +1,10 @@
+import { Actor, Conversation, Ids, MessagePart, Requests, Rpcs, Run, ThreadEvent, ThreadId } from "../protocol/index.ts"
 import { assert, describe, it } from "@effect/vitest"
 import { Array, Context, Deferred, Effect, Fiber, Layer, Option, Redacted, Ref, Schema, type Scope, Stream } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { FakeClaudeSdk } from "../agent/FakeClaudeSdk.ts"
 import { databaseLayer } from "../AssistantLive.ts"
 import { AssistantConfig } from "../config/AssistantConfig.ts"
-import {
-  ChoiceId,
-  ClientMessageId,
-  CommandId,
-  GhostThreadId,
-  Initiator,
-  MessageId,
-  PersistentThreadId,
-  RequestOpened,
-  RequestResponse,
-  ThreadEvent,
-  type ThreadEventBody,
-  type ThreadId,
-  TurnDisposition,
-  TurnEnded,
-  TurnOutcome,
-  TurnStarted,
-  UserId,
-  UserPart
-} from "../protocol/ChatProtocol.ts"
-import { Conversation } from "../protocol/ThreadFold.ts"
 import { GhostHomes } from "../session/GhostHomes.ts"
 import { ThreadSessions } from "../session/ThreadSessions.ts"
 import { MessageAnchors } from "../thread/MessageAnchors.ts"
@@ -35,13 +15,13 @@ import { ToolIdentities } from "../tools/ToolIdentities.ts"
 import { ThreadWriter } from "./ThreadWriter.ts"
 
 class GhostHomesProbe extends Context.Service<GhostHomesProbe, {
-  readonly released: Effect.Effect<ReadonlyArray<GhostThreadId>>
+  readonly released: Effect.Effect<ReadonlyArray<ThreadId.GhostThreadId>>
 }>()("test/GhostHomesProbe") {}
 
 const fakeHomes = Layer.effectContext(Effect.gen(function*() {
-  const released = yield* Ref.make<ReadonlyArray<GhostThreadId>>([])
+  const released = yield* Ref.make<ReadonlyArray<ThreadId.GhostThreadId>>([])
 
-  const home = (ghost: GhostThreadId) =>
+  const home = (ghost: ThreadId.GhostThreadId) =>
     Effect.acquireRelease(Effect.succeed({ CLAUDE_CONFIG_DIR: `/ghosts/${ghost}` }), () => Ref.update(released, Array.append(ghost)))
 
   return Context.make(GhostHomes, GhostHomes.of({ home })).pipe(
@@ -74,29 +54,29 @@ const test = <E>(name: string, body: () => Effect.Effect<void, E, Layer.Success<
 
 const uuid = (n: number) => `6f1f3c52-55b8-4d3c-9d0a-${n.toString().padStart(12, "0")}`
 
-const command = (n: number) => CommandId.make(uuid(n))
+const command = (n: number) => Ids.CommandId.make(uuid(n))
 
-const message = (n: number) => ClientMessageId.make(uuid(1000 + n))
+const message = (n: number) => Ids.ClientMessageId.make(uuid(1000 + n))
 
-const threadId = PersistentThreadId.make("thread-1")
+const threadId = ThreadId.PersistentThreadId.make("thread-1")
 
-const ghost = GhostThreadId.make(`ghost_${uuid(9)}`)
+const ghost = ThreadId.GhostThreadId.make(`ghost_${uuid(9)}`)
 
-const [PersonInitiator] = Initiator.members
+const [PersonInitiator] = Actor.Initiator.members
 
-const caller = { device: "web" as const, initiator: PersonInitiator.make({ userId: UserId.make("sth") }) }
+const caller = { device: "web" as const, initiator: PersonInitiator.make({ userId: Ids.UserId.make("sth") }) }
 
 const actor = { ...caller, channel: "screen" as const }
 
-const [TextPart] = UserPart.members
+const [TextPart] = MessagePart.UserPart.members
 
-const [AllowResponse, DenyResponse] = RequestResponse.members
+const [AllowResponse, DenyResponse] = Requests.RequestResponse.members
 
-const [CompletedOutcome, InterruptedOutcome] = TurnOutcome.members
+const [CompletedOutcome, InterruptedOutcome] = Run.TurnOutcome.members
 
-const [Started, Queued, Steered] = TurnDisposition.members
+const [Started, Queued, Steered] = Rpcs.TurnDisposition.members
 
-const send = (sent: { readonly command: number; readonly message: ClientMessageId; readonly text: string; readonly mode?: "queue" | "steer"; readonly thread?: ThreadId }) => ({
+const send = (sent: { readonly command: number; readonly message: typeof Ids.ClientMessageId.Type; readonly text: string; readonly mode?: "queue" | "steer"; readonly thread?: ThreadId.ThreadId }) => ({
   commandId: command(sent.command),
   threadId: sent.thread ?? threadId,
   messageId: sent.message,
@@ -130,9 +110,9 @@ const frames = {
 const gated = (gate: Deferred.Deferred<void>, then: ReadonlyArray<unknown>) =>
   Stream.unwrap(Effect.as(Deferred.await(gate), Stream.fromIterable(then)))
 
-const isEvent = Schema.is(ThreadEvent)
+const isEvent = Schema.is(ThreadEvent.ThreadEvent)
 
-const bodiesMatching = <B extends ThreadEventBody>(onThread: ThreadId, is: (body: ThreadEventBody) => body is B, count: number) =>
+const bodiesMatching = <B extends ThreadEvent.ThreadEventBody>(onThread: ThreadId.ThreadId, is: (body: ThreadEvent.ThreadEventBody) => body is B, count: number) =>
   ThreadEventLog.use((log) =>
     Stream.runCollect(log.follow({ threadId: onThread }).pipe(
       Stream.filter(isEvent),
@@ -141,13 +121,13 @@ const bodiesMatching = <B extends ThreadEventBody>(onThread: ThreadId, is: (body
       Stream.take(count)
     )))
 
-const turnsEnded = (count: number, onThread: ThreadId = threadId) => bodiesMatching(onThread, Schema.is(TurnEnded), count)
+const turnsEnded = (count: number, onThread: ThreadId.ThreadId = threadId) => bodiesMatching(onThread, Schema.is(Run.TurnEnded), count)
 
-const pathIds = (onThread: ThreadId = threadId) =>
+const pathIds = (onThread: ThreadId.ThreadId = threadId) =>
   ThreadEventLog.use((log) =>
     Effect.map(log.snapshot(onThread), (state) => Array.map(Conversation.path(state.conversation), (entry) => entry.message.id)))
 
-const createThread = (onThread: ThreadId = threadId) =>
+const createThread = (onThread: ThreadId.ThreadId = threadId) =>
   ThreadWriter.use((writer) => writer.createThread({ commandId: command(0), threadId: onThread, caller }))
 
 const canUseTool = Effect.gen(function*() {
@@ -188,7 +168,7 @@ describe("ThreadWriter", () => {
 
       assert.isTrue(Schema.is(Started)(accepted.disposition))
       assert.deepStrictEqual(repeated, accepted)
-      assert.deepStrictEqual(yield* pathIds(), [message(1), MessageId.make("entry-1")])
+      assert.deepStrictEqual(yield* pathIds(), [message(1), Ids.MessageId.make("entry-1")])
       assert.deepStrictEqual(ended?.outcome, CompletedOutcome.make({}))
       assert.deepStrictEqual(state.run.cost, [{ amount: 0.25, currency: "USD", estimated: false }])
       assert.strictEqual(prompts.length, 1)
@@ -223,7 +203,7 @@ describe("ThreadWriter", () => {
       assert.deepStrictEqual(Array.map(whileRunning.run.queue, (item) => item.id), [message(2)])
       assert.strictEqual(promptsWhileRunning.length, 1)
       assert.deepStrictEqual(Array.map(prompts, (prompt) => prompt.prompt), ["first", "second"])
-      assert.deepStrictEqual(yield* pathIds(), [message(1), MessageId.make("entry-1"), message(2), MessageId.make("entry-2")])
+      assert.deepStrictEqual(yield* pathIds(), [message(1), Ids.MessageId.make("entry-1"), message(2), Ids.MessageId.make("entry-2")])
       assert.deepStrictEqual(after.run.queue, [])
       assert.deepStrictEqual(Array.map(after.run.cost, (cost) => cost.amount), [0.3])
     }))
@@ -246,13 +226,13 @@ describe("ThreadWriter", () => {
       yield* turnsEnded(1)
 
       const state = yield* log.snapshot(threadId)
-      const [turn] = yield* bodiesMatching(threadId, Schema.is(TurnStarted), 1)
+      const [turn] = yield* bodiesMatching(threadId, Schema.is(Run.TurnStarted), 1)
       const turnId = yield* Effect.fromNullishOr(turn?.turnId)
 
       assert.deepStrictEqual<ReadonlyArray<string | undefined>>(Array.map(handed, (sent) => sent.uuid), [message(2)])
       assert.deepStrictEqual(started.disposition, Started.make({ turnId }))
       assert.deepStrictEqual(steered.disposition, Steered.make({ turnId }))
-      assert.deepStrictEqual(yield* pathIds(), [message(1), message(2), MessageId.make("entry-1")])
+      assert.deepStrictEqual(yield* pathIds(), [message(1), message(2), Ids.MessageId.make("entry-1")])
       assert.strictEqual(state.conversation.messages[message(2)]?.message.turnId, turnId)
     }))
 
@@ -276,7 +256,7 @@ describe("ThreadWriter", () => {
       yield* sdk.emit([frames.text({ uuid: "entry-3", text: "About that." }), frames.success(0.2)])
       yield* turnsEnded(2)
 
-      const started = yield* bodiesMatching(threadId, Schema.is(TurnStarted), 2)
+      const started = yield* bodiesMatching(threadId, Schema.is(Run.TurnStarted), 2)
       const state = yield* log.snapshot(threadId)
 
       assert.deepStrictEqual(interrupted?.outcome, InterruptedOutcome.make({ by: "person" }))
@@ -299,10 +279,10 @@ describe("ThreadWriter", () => {
       yield* writer.send(send({ command: 1, message: message(1), text: "how is the budget" }))
 
       const asking = yield* Effect.forkChild(askRouter("call-1"))
-      const [opened] = yield* bodiesMatching(threadId, Schema.is(RequestOpened), 1)
+      const [opened] = yield* bodiesMatching(threadId, Schema.is(Requests.RequestOpened), 1)
       const requestId = yield* Effect.fromNullishOr(opened?.request.id)
 
-      yield* writer.respond({ commandId: command(2), threadId, requestId, response: AllowResponse.make({ remember: ChoiceId.make("thread") }), by: actor })
+      yield* writer.respond({ commandId: command(2), threadId, requestId, response: AllowResponse.make({ remember: Ids.ChoiceId.make("thread") }), by: actor })
 
       const decision = yield* Fiber.join(asking)
       const late = yield* writer.respond({ commandId: command(3), threadId, requestId, response: DenyResponse.make({ interrupt: false }), by: actor }).pipe(Effect.flip)

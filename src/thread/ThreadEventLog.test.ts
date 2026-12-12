@@ -1,22 +1,8 @@
+import { Actor, Ids, Run, ThreadEvent, ThreadId, ThreadState } from "../protocol/index.ts"
 import { assert, describe, it } from "@effect/vitest"
 import { Array, DateTime, Deferred, Effect, Fiber, Layer, Option, Schema, Stream } from "effect"
 import { databaseLayer } from "../AssistantLive.ts"
-import {
-  CommandId,
-  GhostThreadId,
-  Initiator,
-  PersistentThreadId,
-  QueueChanged,
-  Sequence,
-  ThreadEvent,
-  type ThreadEventBody,
-  type ThreadId,
-  ThreadSignal,
-  ThreadSignalBody,
-  type ThreadStreamItem
-} from "../protocol/ChatProtocol.ts"
-import { ThreadFold } from "../protocol/ThreadFold.ts"
-import { bodyOf, LogSteps } from "../protocol/ThreadLogArbitrary.ts"
+import { bodyOf, LogSteps } from "./ThreadLogArbitrary.ts"
 import { ThreadEventLog } from "./ThreadEventLog.ts"
 import { ThreadStorage } from "./ThreadStorage.ts"
 
@@ -24,39 +10,39 @@ const storage = ThreadStorage.layer.pipe(Layer.provideMerge(databaseLayer(":memo
 
 const freshLog = ThreadEventLog.layer.pipe(Layer.provideMerge(storage))
 
-const threadA = PersistentThreadId.make("thread-a")
+const threadA = ThreadId.PersistentThreadId.make("thread-a")
 
-const ghost = GhostThreadId.make("ghost_6f1f3c52-55b8-4d3c-9d0a-0b8f3f6f8c01")
+const ghost = ThreadId.GhostThreadId.make("ghost_6f1f3c52-55b8-4d3c-9d0a-0b8f3f6f8c01")
 
-const [, , , , , , SystemInitiator] = Initiator.members
+const [, , , , , , SystemInitiator] = Actor.Initiator.members
 
-const marker = (held: boolean): ThreadEventBody => QueueChanged.make({ items: [], held })
+const marker = (held: boolean): ThreadEvent.ThreadEventBody => Run.QueueChanged.make({ items: [], held })
 
-const batchOf = (threadId: ThreadId, bodies: ReadonlyArray<ThreadEventBody>) => ({
+const batchOf = (threadId: ThreadId.ThreadId, bodies: ReadonlyArray<ThreadEvent.ThreadEventBody>) => ({
   threadId,
   device: null,
   initiator: SystemInitiator.make({}),
   bodies
 })
 
-const [StatusSignal] = ThreadSignalBody.members
+const [StatusSignal] = ThreadEvent.ThreadSignalBody.members
 
-const thinking = (threadId: ThreadId) =>
-  ThreadSignal.make({ threadId, at: DateTime.makeUnsafe(0), turnId: null, body: StatusSignal.make({ phase: "thinking" }) })
+const thinking = (threadId: ThreadId.ThreadId) =>
+  ThreadEvent.ThreadSignal.make({ threadId, at: DateTime.makeUnsafe(0), turnId: null, body: StatusSignal.make({ phase: "thinking" }) })
 
-const isEvent = Schema.is(ThreadEvent)
+const isEvent = Schema.is(ThreadEvent.ThreadEvent)
 
-const eventsOnly = (items: ReadonlyArray<ThreadStreamItem>) => Array.filter(items, isEvent)
+const eventsOnly = (items: ReadonlyArray<ThreadEvent.ThreadStreamItem>) => Array.filter(items, isEvent)
 
-const followFrom = (log: ThreadEventLog["Service"], cursor: { readonly threadId: ThreadId; readonly after: number }) =>
+const followFrom = (log: ThreadEventLog["Service"], cursor: { readonly threadId: ThreadId.ThreadId; readonly after: number }) =>
 (count: number) =>
   Stream.runCollect(
-    log.follow({ threadId: cursor.threadId, after: Sequence.make(cursor.after) }).pipe(Stream.filter(isEvent), Stream.take(count))
+    log.follow({ threadId: cursor.threadId, after: Ids.Sequence.make(cursor.after) }).pipe(Stream.filter(isEvent), Stream.take(count))
   )
 
-const storedThrough = (log: ThreadEventLog["Service"], cursor: { readonly threadId: ThreadId; readonly after: number; readonly last: number }) =>
+const storedThrough = (log: ThreadEventLog["Service"], cursor: { readonly threadId: ThreadId.ThreadId; readonly after: number; readonly last: number }) =>
   Stream.runCollect(
-    log.follow({ threadId: cursor.threadId, after: Sequence.make(cursor.after) }).pipe(
+    log.follow({ threadId: cursor.threadId, after: Ids.Sequence.make(cursor.after) }).pipe(
       Stream.filter(isEvent),
       Stream.takeUntil((event) => event.seq >= cursor.last)
     )
@@ -74,7 +60,7 @@ describe("ThreadEventLog", () => {
     ({ appends }) =>
       Effect.gen(function*() {
         const log = yield* ThreadEventLog
-        const threads = Array.map(appends, (name) => PersistentThreadId.make(name))
+        const threads = Array.map(appends, (name) => ThreadId.PersistentThreadId.make(name))
 
         yield* Effect.forEach(threads, (threadId) => log.append(batchOf(threadId, [marker(true)])), { discard: true })
 
@@ -124,14 +110,14 @@ describe("ThreadEventLog", () => {
 
         const sentinel = yield* log.append(batchOf(threadA, [marker(true)]))
         const wholeLog = Array.appendAll(compactedLog, sentinel)
-        const whole = ThreadFold.replay(ThreadFold.empty(threadA), wholeLog)
+        const whole = ThreadState.replay(ThreadState.empty(threadA), wholeLog)
 
         const resumed = yield* Effect.forEach(Array.makeBy(compactedLog.length + 1, (cut) => cut), (cut) =>
           Effect.gen(function*() {
-            const prefix = ThreadFold.replay(ThreadFold.empty(threadA), Array.take(wholeLog, cut))
+            const prefix = ThreadState.replay(ThreadState.empty(threadA), Array.take(wholeLog, cut))
             const rest = yield* storedThrough(log, { threadId: threadA, after: cut, last: wholeLog.length })
 
-            return ThreadFold.replay(prefix, rest)
+            return ThreadState.replay(prefix, rest)
           }))
 
         Array.forEach(resumed, (state) => assert.deepStrictEqual(state, whole))
@@ -142,7 +128,7 @@ describe("ThreadEventLog", () => {
   it.effect("stores a command's reply with its events, which all carry the command id", () =>
     Effect.gen(function*() {
       const log = yield* ThreadEventLog
-      const commandId = CommandId.make("2b0f9a8e-3c41-4f7a-9d55-7e1c6a0b9f10")
+      const commandId = Ids.CommandId.make("2b0f9a8e-3c41-4f7a-9d55-7e1c6a0b9f10")
 
       const before = yield* log.replyOf({ threadId: threadA, commandId })
       const events = yield* log.commit({ ...batchOf(threadA, [marker(true), marker(false)]), commandId, reply: { position: 2 } })
@@ -159,7 +145,7 @@ describe("ThreadEventLog", () => {
 
       yield* log.append(batchOf(threadA, [marker(true)]))
 
-      const expired = yield* Stream.runCollect(log.follow({ threadId: threadA, after: Sequence.make(5) })).pipe(
+      const expired = yield* Stream.runCollect(log.follow({ threadId: threadA, after: Ids.Sequence.make(5) })).pipe(
         Effect.catchTag("ThreadEventLogError", Effect.die),
         Effect.flip
       )
@@ -210,6 +196,6 @@ describe("ThreadEventLog", () => {
 
       assert.deepStrictEqual(durableRows, [{ n: 0 }])
       assert.isTrue(before.run.queueHeld)
-      assert.deepStrictEqual(after, ThreadFold.empty(ghost))
+      assert.deepStrictEqual(after, ThreadState.empty(ghost))
     }).pipe(Effect.provide(freshLog)))
 })

@@ -1,21 +1,6 @@
+import { Actor, Ids, ProtocolError, ThreadEvent, ThreadId, ThreadState } from "../protocol/index.ts"
 import { Array, Clock, Context, DateTime, Effect, Layer, Match, Option, PubSub, Record, Schema, Semaphore, Stream } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
-import {
-  CommandId,
-  CursorExpired,
-  Device,
-  type GhostThreadId,
-  Initiator,
-  MessageId,
-  Sequence,
-  ThreadEvent,
-  ThreadEventBody,
-  ThreadId,
-  type ThreadSignal,
-  type ThreadState,
-  type ThreadStreamItem
-} from "../protocol/ChatProtocol.ts"
-import { ThreadFold } from "../protocol/ThreadFold.ts"
 import { ThreadStorage } from "./ThreadStorage.ts"
 
 export class ThreadEventLogError extends Schema.TaggedError<ThreadEventLogError>()("ThreadEventLogError", {
@@ -23,32 +8,32 @@ export class ThreadEventLogError extends Schema.TaggedError<ThreadEventLogError>
 }) {}
 
 export const ThreadEventBatch = Schema.Struct({
-  threadId: ThreadId,
-  device: Schema.NullOr(Device),
-  initiator: Initiator,
-  bodies: Schema.Array(ThreadEventBody)
+  threadId: ThreadId.ThreadId,
+  device: Schema.NullOr(Actor.Device),
+  initiator: Actor.Initiator,
+  bodies: Schema.Array(ThreadEvent.ThreadEventBody)
 })
 
 export type ThreadEventBatch = typeof ThreadEventBatch.Type
 
-const BodyJson = Schema.fromJsonString(ThreadEventBody)
+const BodyJson = Schema.fromJsonString(ThreadEvent.ThreadEventBody)
 
-const InitiatorJson = Schema.fromJsonString(Initiator)
+const InitiatorJson = Schema.fromJsonString(Actor.Initiator)
 
 const ReplyJson = Schema.fromJsonString(Schema.Json)
 
 const EventRow = Schema.Struct({
-  thread_id: ThreadId,
-  seq: Sequence,
+  thread_id: ThreadId.ThreadId,
+  seq: Ids.Sequence,
   at: Schema.DateTimeUtcFromMillis,
-  device: Schema.NullOr(Device),
+  device: Schema.NullOr(Actor.Device),
   initiator: InitiatorJson,
-  command_id: Schema.NullOr(CommandId),
+  command_id: Schema.NullOr(Ids.CommandId),
   body: BodyJson
 })
 
-const eventOfRow = (row: typeof EventRow.Type): ThreadEvent =>
-  ThreadEvent.make({
+const eventOfRow = (row: typeof EventRow.Type): ThreadEvent.ThreadEvent =>
+  ThreadEvent.ThreadEvent.make({
     threadId: row.thread_id,
     seq: row.seq,
     at: row.at,
@@ -64,33 +49,33 @@ const decodeRow = Schema.decodeEffect(EventRow)
 
 const encodeReply = Schema.encodeEffect(ReplyJson)
 
-const previewOf = (body: ThreadEventBody): MessageId | null =>
+const previewOf = (body: ThreadEvent.ThreadEventBody): Ids.MessageId | null =>
   Match.value(body).pipe(
     Match.tag("PreviewStarted", ({ messageId }) => messageId),
     Match.tag("PreviewStreamed", ({ messageId }) => messageId),
     Match.orElse(() => null)
   )
 
-const Cursor = Schema.Struct({ threadId: ThreadId, after: Sequence })
+const Cursor = Schema.Struct({ threadId: ThreadId.ThreadId, after: Ids.Sequence })
 
-const CommandOfThread = Schema.Struct({ threadId: ThreadId, commandId: CommandId })
+const CommandOfThread = Schema.Struct({ threadId: ThreadId.ThreadId, commandId: Ids.CommandId })
 
 const logFailed = (cause: unknown) => new ThreadEventLogError({ cause })
 
-const isLaterEventOf = (cursor: typeof Cursor.Type) => (event: ThreadEvent) =>
+const isLaterEventOf = (cursor: typeof Cursor.Type) => (event: ThreadEvent.ThreadEvent) =>
   event.threadId === cursor.threadId && event.seq > cursor.after
 
-const isSignalOf = (threadId: ThreadId) => (signal: ThreadSignal) => signal.threadId === threadId
+const isSignalOf = (threadId: ThreadId.ThreadId) => (signal: ThreadEvent.ThreadSignal) => signal.threadId === threadId
 
-const isAhead = (after: Sequence | undefined, head: Option.Option<Sequence>) =>
+const isAhead = (after: Ids.Sequence | undefined, head: Option.Option<Ids.Sequence>) =>
   after !== undefined && after > Option.getOrElse(head, () => 0)
 
 const statements = Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
 
   const nextSeq = SqlSchema.findOne({
-    Request: ThreadId,
-    Result: Schema.Struct({ last_seq: Sequence }),
+    Request: ThreadId.ThreadId,
+    Result: Schema.Struct({ last_seq: Ids.Sequence }),
     execute: (threadId) =>
       sql`INSERT INTO thread_sequences (thread_id, last_seq) VALUES (${threadId}, 1)
           ON CONFLICT (thread_id) DO UPDATE SET last_seq = last_seq + 1
@@ -98,8 +83,8 @@ const statements = Effect.gen(function*() {
   })
 
   const head = SqlSchema.findOneOption({
-    Request: ThreadId,
-    Result: Schema.Struct({ last_seq: Sequence }),
+    Request: ThreadId.ThreadId,
+    Result: Schema.Struct({ last_seq: Ids.Sequence }),
     execute: (threadId) => sql`SELECT last_seq FROM thread_sequences WHERE thread_id = ${threadId}`
   })
 
@@ -120,24 +105,24 @@ const statements = Effect.gen(function*() {
   })
 
   const previewedIds = SqlSchema.findAll({
-    Request: ThreadId,
-    Result: Schema.Struct({ preview_of: MessageId }),
+    Request: ThreadId.ThreadId,
+    Result: Schema.Struct({ preview_of: Ids.MessageId }),
     execute: (threadId) =>
       sql`SELECT DISTINCT preview_of FROM thread_events WHERE thread_id = ${threadId} AND preview_of IS NOT NULL`
   })
 
-  const insertEvent = (row: typeof EventRow.Encoded, indexed: { readonly kind: string; readonly previewOf: MessageId | null }) =>
+  const insertEvent = (row: typeof EventRow.Encoded, indexed: { readonly kind: string; readonly previewOf: Ids.MessageId | null }) =>
     sql`INSERT INTO thread_events ${sql.insert({ ...row, kind: indexed.kind, preview_of: indexed.previewOf })}`
 
-  const insertCommand = (command: { readonly threadId: ThreadId; readonly commandId: CommandId; readonly at: number; readonly reply: string }) =>
+  const insertCommand = (command: { readonly threadId: ThreadId.ThreadId; readonly commandId: Ids.CommandId; readonly at: number; readonly reply: string }) =>
     sql`INSERT INTO thread_commands ${
       sql.insert({ command_id: command.commandId, thread_id: command.threadId, at: command.at, reply: command.reply })
     }`
 
-  const deletePreviews = (threadId: ThreadId, messageIds: ReadonlyArray<MessageId>) =>
+  const deletePreviews = (threadId: ThreadId.ThreadId, messageIds: ReadonlyArray<Ids.MessageId>) =>
     sql`DELETE FROM thread_events WHERE thread_id = ${threadId} AND preview_of IN ${sql.in(messageIds)}`
 
-  const deleteThread = (threadId: ThreadId) =>
+  const deleteThread = (threadId: ThreadId.ThreadId) =>
     Effect.all([
       sql`DELETE FROM thread_events WHERE thread_id = ${threadId}`,
       sql`DELETE FROM thread_commands WHERE thread_id = ${threadId}`,
@@ -159,41 +144,41 @@ const statements = Effect.gen(function*() {
 })
 
 export class ThreadEventLog extends Context.Service<ThreadEventLog, {
-  append(batch: ThreadEventBatch): Effect.Effect<ReadonlyArray<ThreadEvent>, ThreadEventLogError>
+  append(batch: ThreadEventBatch): Effect.Effect<ReadonlyArray<ThreadEvent.ThreadEvent>, ThreadEventLogError>
   commit(command: ThreadEventBatch & {
-    readonly commandId: CommandId
+    readonly commandId: Ids.CommandId
     readonly reply: Schema.Json
-  }): Effect.Effect<ReadonlyArray<ThreadEvent>, ThreadEventLogError>
-  replyOf(command: { readonly threadId: ThreadId; readonly commandId: CommandId }): Effect.Effect<
+  }): Effect.Effect<ReadonlyArray<ThreadEvent.ThreadEvent>, ThreadEventLogError>
+  replyOf(command: { readonly threadId: ThreadId.ThreadId; readonly commandId: Ids.CommandId }): Effect.Effect<
     Option.Option<Schema.Json>,
     ThreadEventLogError
   >
-  signal(signal: ThreadSignal): Effect.Effect<void>
-  follow(cursor: { readonly threadId: ThreadId; readonly after?: Sequence }): Stream.Stream<
-    ThreadStreamItem,
-    CursorExpired | ThreadEventLogError
+  signal(signal: ThreadEvent.ThreadSignal): Effect.Effect<void>
+  follow(cursor: { readonly threadId: ThreadId.ThreadId; readonly after?: Ids.Sequence }): Stream.Stream<
+    ThreadEvent.ThreadStreamItem,
+    ProtocolError.CursorExpired | ThreadEventLogError
   >
-  snapshot(threadId: ThreadId): Effect.Effect<ThreadState, ThreadEventLogError>
-  compact(threadId: ThreadId): Effect.Effect<void, ThreadEventLogError>
-  forget(threadId: GhostThreadId): Effect.Effect<void, ThreadEventLogError>
+  snapshot(threadId: ThreadId.ThreadId): Effect.Effect<ThreadState.ThreadState, ThreadEventLogError>
+  compact(threadId: ThreadId.ThreadId): Effect.Effect<void, ThreadEventLogError>
+  forget(threadId: ThreadId.GhostThreadId): Effect.Effect<void, ThreadEventLogError>
 }>()("sth-pocket/assistant/thread/ThreadEventLog") {
   static readonly layer = Layer.effect(
     ThreadEventLog,
     Effect.gen(function*() {
       const stores = yield* ThreadStorage.build(statements)
-      const appended = yield* PubSub.unbounded<ThreadEvent>()
-      const signals = yield* PubSub.sliding<ThreadSignal>(1024)
+      const appended = yield* PubSub.unbounded<ThreadEvent.ThreadEvent>()
+      const signals = yield* PubSub.sliding<ThreadEvent.ThreadSignal>(1024)
       const oneWriter = yield* Semaphore.make(1)
 
-      const storeOf = (threadId: ThreadId) => ThreadStorage.storeOf(threadId, stores)
+      const storeOf = (threadId: ThreadId.ThreadId) => ThreadStorage.storeOf(threadId, stores)
 
       const insertBody = Effect.fnUntraced(function*(
-        batch: ThreadEventBatch & { readonly commandId: CommandId | null; readonly at: number },
-        body: ThreadEventBody
+        batch: ThreadEventBatch & { readonly commandId: Ids.CommandId | null; readonly at: number },
+        body: ThreadEvent.ThreadEventBody
       ) {
         const store = storeOf(batch.threadId)
         const { last_seq: seq } = yield* store.nextSeq(batch.threadId)
-        const event = ThreadEvent.make({
+        const event = ThreadEvent.ThreadEvent.make({
           threadId: batch.threadId,
           seq,
           at: DateTime.makeUnsafe(batch.at),
@@ -217,10 +202,10 @@ export class ThreadEventLog extends Context.Service<ThreadEventLog, {
         return eventOfRow(yield* decodeRow(row))
       })
 
-      const insertBatch = (batch: ThreadEventBatch & { readonly commandId: CommandId | null; readonly at: number }) =>
+      const insertBatch = (batch: ThreadEventBatch & { readonly commandId: Ids.CommandId | null; readonly at: number }) =>
         Effect.forEach(batch.bodies, (body) => insertBody(batch, body))
 
-      const announce = (events: ReadonlyArray<ThreadEvent>) => PubSub.publishAll(appended, events)
+      const announce = (events: ReadonlyArray<ThreadEvent.ThreadEvent>) => PubSub.publishAll(appended, events)
 
       const append = Effect.fn("ThreadEventLog.append")(
         function*(batch: ThreadEventBatch) {
@@ -236,7 +221,7 @@ export class ThreadEventLog extends Context.Service<ThreadEventLog, {
       )
 
       const commitOnce = Effect.fnUntraced(function*(
-        command: ThreadEventBatch & { readonly commandId: CommandId; readonly reply: Schema.Json; readonly at: number }
+        command: ThreadEventBatch & { readonly commandId: Ids.CommandId; readonly reply: Schema.Json; readonly at: number }
       ) {
         const reply = yield* encodeReply(command.reply)
 
@@ -246,7 +231,7 @@ export class ThreadEventLog extends Context.Service<ThreadEventLog, {
       })
 
       const commit = Effect.fn("ThreadEventLog.commit")(
-        function*(command: ThreadEventBatch & { readonly commandId: CommandId; readonly reply: Schema.Json }) {
+        function*(command: ThreadEventBatch & { readonly commandId: Ids.CommandId; readonly reply: Schema.Json }) {
           const at = yield* Clock.currentTimeMillis
           const events = yield* storeOf(command.threadId).withTransaction(commitOnce({ ...command, at }))
 
@@ -267,7 +252,7 @@ export class ThreadEventLog extends Context.Service<ThreadEventLog, {
         Effect.mapError(logFailed)
       )
 
-      const signal = (signal: ThreadSignal) => Effect.asVoid(PubSub.publish(signals, signal))
+      const signal = (signal: ThreadEvent.ThreadSignal) => Effect.asVoid(PubSub.publish(signals, signal))
 
       const storedEvents = Effect.fnUntraced(function*(cursor: typeof Cursor.Type) {
         const rows = yield* storeOf(cursor.threadId).eventsAfter(cursor)
@@ -275,21 +260,21 @@ export class ThreadEventLog extends Context.Service<ThreadEventLog, {
         return Array.map(rows, eventOfRow)
       }, Effect.mapError(logFailed))
 
-      const refuseCursorAhead = Effect.fnUntraced(function*(cursor: { readonly threadId: ThreadId; readonly after?: Sequence }) {
+      const refuseCursorAhead = Effect.fnUntraced(function*(cursor: { readonly threadId: ThreadId.ThreadId; readonly after?: Ids.Sequence }) {
         const head = yield* storeOf(cursor.threadId).head(cursor.threadId).pipe(
           Effect.map(Option.map(({ last_seq }) => last_seq)),
           Effect.mapError(logFailed)
         )
 
         if (isAhead(cursor.after, head)) {
-          return yield* new CursorExpired({ threadId: cursor.threadId, head: Option.getOrNull(head) })
+          return yield* new ProtocolError.CursorExpired({ threadId: cursor.threadId, head: Option.getOrNull(head) })
         }
       })
 
-      const storedThenLive = Effect.fnUntraced(function*(requested: { readonly threadId: ThreadId; readonly after?: Sequence }) {
+      const storedThenLive = Effect.fnUntraced(function*(requested: { readonly threadId: ThreadId.ThreadId; readonly after?: Ids.Sequence }) {
         yield* refuseCursorAhead(requested)
 
-        const cursor = { threadId: requested.threadId, after: requested.after ?? Sequence.make(0) }
+        const cursor = { threadId: requested.threadId, after: requested.after ?? Ids.Sequence.make(0) }
         const liveEvents = yield* PubSub.subscribe(appended)
         const liveSignals = yield* PubSub.subscribe(signals)
         const stored = yield* storedEvents(cursor)
@@ -300,21 +285,21 @@ export class ThreadEventLog extends Context.Service<ThreadEventLog, {
         const signalsOfThread = Stream.fromSubscription(liveSignals).pipe(Stream.filter(isSignalOf(cursor.threadId)))
 
         return Stream.concat(
-          Stream.fromIterable<ThreadStreamItem>(stored),
+          Stream.fromIterable<ThreadEvent.ThreadStreamItem>(stored),
           Stream.merge(laterEvents, signalsOfThread)
         )
       })
 
-      const follow = (cursor: { readonly threadId: ThreadId; readonly after?: Sequence }) =>
+      const follow = (cursor: { readonly threadId: ThreadId.ThreadId; readonly after?: Ids.Sequence }) =>
         Stream.unwrap(storedThenLive(cursor))
 
-      const snapshot = Effect.fn("ThreadEventLog.snapshot")(function*(threadId: ThreadId) {
-        const events = yield* storedEvents({ threadId, after: Sequence.make(0) })
+      const snapshot = Effect.fn("ThreadEventLog.snapshot")(function*(threadId: ThreadId.ThreadId) {
+        const events = yield* storedEvents({ threadId, after: Ids.Sequence.make(0) })
 
-        return ThreadFold.replay(ThreadFold.empty(threadId), events)
+        return ThreadState.replay(ThreadState.empty(threadId), events)
       })
 
-      const compactSettledPreviews = Effect.fnUntraced(function*(threadId: ThreadId) {
+      const compactSettledPreviews = Effect.fnUntraced(function*(threadId: ThreadId.ThreadId) {
         const store = storeOf(threadId)
         const state = yield* snapshot(threadId)
         const previewed = yield* store.previewedIds(threadId).pipe(Effect.mapError(logFailed))
@@ -327,14 +312,14 @@ export class ThreadEventLog extends Context.Service<ThreadEventLog, {
       })
 
       const compact = Effect.fn("ThreadEventLog.compact")(
-        function*(threadId: ThreadId) {
+        function*(threadId: ThreadId.ThreadId) {
           yield* compactSettledPreviews(threadId)
         },
         oneWriter.withPermits(1)
       )
 
       const forget = Effect.fn("ThreadEventLog.forget")(
-        function*(threadId: GhostThreadId) {
+        function*(threadId: ThreadId.GhostThreadId) {
           yield* stores.volatile.withTransaction(stores.volatile.deleteThread(threadId))
         },
         oneWriter.withPermits(1),

@@ -1,19 +1,19 @@
+import { Ids } from "../protocol/index.ts"
 import type { Options } from "@anthropic-ai/claude-agent-sdk"
 import { Schema } from "effect"
 import { SessionId } from "../conversation/Conversation.ts"
-import { ClientMessageId } from "../protocol/ChatProtocol.ts"
 import { Anchor } from "../thread/Thread.ts"
 
 export const SessionStart = Schema.TaggedUnion({
   Fresh: {},
   Resume: { session: SessionId },
-  ResumeAt: { anchor: Anchor, dropsTurn: Schema.optional(ClientMessageId) },
-  Fork: { anchor: Anchor, dropsTurn: Schema.optional(ClientMessageId) }
+  ResumeAt: { anchor: Anchor, dropsTurn: Schema.optional(Ids.ClientMessageId) },
+  Fork: { anchor: Anchor, dropsTurn: Schema.optional(Ids.ClientMessageId) }
 })
 
 export type SessionStart = typeof SessionStart.Type
 
-const dropping = (dropsTurn: ClientMessageId | undefined) => (dropsTurn === undefined ? {} : { resumeDropsTurn: dropsTurn })
+const dropping = (dropsTurn: typeof Ids.ClientMessageId.Type | undefined) => (dropsTurn === undefined ? {} : { resumeDropsTurn: dropsTurn })
 
 export const resumeOptions = (
   start: SessionStart

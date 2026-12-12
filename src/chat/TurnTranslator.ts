@@ -1,38 +1,17 @@
+import { Actor, Conversation, Ids, Message, MessagePart, Run, ThreadEvent, Usage } from "../protocol/index.ts"
 import { Array, Data, type DateTime, Match, Option, Predicate, Record, Schema } from "effect"
 import { Response } from "effect/ai"
-import {
-  AgentId,
-  Author,
-  type Initiator,
-  LimitKind,
-  MessageId,
-  type MessagePart,
-  MessageSettled,
-  PreviewDropped,
-  PreviewStarted,
-  PreviewStreamed,
-  type ThreadEventBody,
-  type ThreadSignalBody,
-  ThreadSignalBody as SignalBody,
-  ToolCallId,
-  type ToolIdentity,
-  ToolStatus,
-  type TurnId,
-  TurnOutcome,
-  type Usage,
-  type UserPart
-} from "../protocol/ChatProtocol.ts"
 import { ToolIdentities } from "../tools/ToolIdentities.ts"
 
-const [PersonAuthor, AgentAuthor, AppAuthor, SystemAuthor] = Author.members
+const [PersonAuthor, AgentAuthor, AppAuthor, SystemAuthor] = Message.Author.members
 
-const [Succeeded, Failed, , Interrupted] = ToolStatus.members
+const [Succeeded, Failed, , Interrupted] = MessagePart.ToolStatus.members
 
-const [CompletedOutcome, , FailedOutcome, LimitReachedOutcome] = TurnOutcome.members
+const [CompletedOutcome, , FailedOutcome, LimitReachedOutcome] = Run.TurnOutcome.members
 
-const [, , , ToolProgressSignal] = SignalBody.members
+const [, , , ToolProgressSignal] = ThreadEvent.ThreadSignalBody.members
 
-const assistantAuthor = AgentAuthor.make({ agentId: AgentId.make("assistant"), name: "Assistant" })
+const assistantAuthor = AgentAuthor.make({ agentId: Ids.AgentId.make("assistant"), name: "Assistant" })
 
 const topLevel = { parent_tool_use_id: Schema.Null }
 
@@ -42,11 +21,11 @@ const ThinkingBlock = Schema.Struct({ type: Schema.Literal("thinking"), thinking
 
 const RedactedThinkingBlock = Schema.Struct({ type: Schema.Literal("redacted_thinking") })
 
-const ToolUseBlock = Schema.Struct({ type: Schema.Literal("tool_use"), id: ToolCallId, name: Schema.NonEmptyString, input: Schema.Unknown })
+const ToolUseBlock = Schema.Struct({ type: Schema.Literal("tool_use"), id: Ids.ToolCallId, name: Schema.NonEmptyString, input: Schema.Unknown })
 
 const ToolResultBlock = Schema.Struct({
   type: Schema.Literal("tool_result"),
-  tool_use_id: ToolCallId,
+  tool_use_id: Ids.ToolCallId,
   is_error: Schema.optional(Schema.Boolean),
   content: Schema.optional(Schema.Unknown)
 })
@@ -60,7 +39,7 @@ const SdkFrame = Schema.Union([
     type: Schema.Literal("stream_event"),
     ...topLevel,
     event: Schema.Union([
-      Schema.Struct({ type: Schema.Literal("message_start"), message: Schema.Struct({ id: MessageId }) }),
+      Schema.Struct({ type: Schema.Literal("message_start"), message: Schema.Struct({ id: Ids.MessageId }) }),
       Schema.Struct({
         type: Schema.Literal("content_block_delta"),
         index: Schema.Int,
@@ -71,9 +50,9 @@ const SdkFrame = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("assistant"),
     ...topLevel,
-    uuid: MessageId,
-    user_message_uuid: Schema.optional(MessageId),
-    message: Schema.Struct({ id: Schema.optional(MessageId), content: Schema.Array(AssistantBlock) })
+    uuid: Ids.MessageId,
+    user_message_uuid: Schema.optional(Ids.MessageId),
+    message: Schema.Struct({ id: Schema.optional(Ids.MessageId), content: Schema.Array(AssistantBlock) })
   }),
   Schema.Struct({
     type: Schema.Literal("user"),
@@ -83,7 +62,7 @@ const SdkFrame = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("tool_progress"),
     ...topLevel,
-    tool_use_id: ToolCallId,
+    tool_use_id: Ids.ToolCallId,
     elapsed_time_seconds: Schema.Finite
   }),
   Schema.Struct({
@@ -122,43 +101,43 @@ const isThinking = Schema.is(ThinkingBlock)
 
 const isRedactedThinking = Schema.is(RedactedThinkingBlock)
 
-type OpenCall = { readonly toolCallId: ToolCallId; readonly tool: ToolIdentity; readonly params: unknown }
+type OpenCall = { readonly toolCallId: Ids.ToolCallId; readonly tool: MessagePart.ToolIdentity; readonly params: unknown }
 
 type DraftPart = Data.TaggedEnum<{
-  Settled: { readonly part: MessagePart }
+  Settled: { readonly part: MessagePart.MessagePart }
   Open: { readonly call: OpenCall }
 }>
 
 const DraftPart = Data.taggedEnum<DraftPart>()
 
-type PendingReply = { readonly id: MessageId; readonly parentId: MessageId | null; readonly parts: ReadonlyArray<DraftPart> }
+type PendingReply = { readonly id: Ids.MessageId; readonly parentId: Ids.MessageId | null; readonly parts: ReadonlyArray<DraftPart> }
 
-export type SteerDraft = { readonly parts: Array.NonEmptyReadonlyArray<UserPart>; readonly author: Author }
+export type SteerDraft = { readonly parts: Array.NonEmptyReadonlyArray<MessagePart.UserPart>; readonly author: Message.Author }
 
 export type TurnEnd = {
-  readonly outcome: TurnOutcome
-  readonly usage: Option.Option<Usage>
+  readonly outcome: Run.TurnOutcome
+  readonly usage: Option.Option<Usage.Usage>
   readonly totalCostUsd: Option.Option<number>
 }
 
 export type TurnFrames = {
-  readonly turnId: TurnId
-  readonly chainEnd: MessageId | null
-  readonly previews: ReadonlyArray<MessageId>
+  readonly turnId: Ids.TurnId
+  readonly chainEnd: Ids.MessageId | null
+  readonly previews: ReadonlyArray<Ids.MessageId>
   readonly pending: ReadonlyArray<PendingReply>
-  readonly steers: Record<MessageId, SteerDraft>
-  readonly settled: ReadonlyArray<MessageId>
+  readonly steers: Record<Ids.MessageId, SteerDraft>
+  readonly settled: ReadonlyArray<Ids.MessageId>
 }
 
 export type Translated = {
-  readonly bodies: ReadonlyArray<ThreadEventBody>
-  readonly signals: ReadonlyArray<ThreadSignalBody>
+  readonly bodies: ReadonlyArray<ThreadEvent.ThreadEventBody>
+  readonly signals: ReadonlyArray<typeof ThreadEvent.ThreadSignalBody.Type>
   readonly ended: Option.Option<TurnEnd>
 }
 
 const nothing: Translated = { bodies: [], signals: [], ended: Option.none() }
 
-const emitting = (bodies: ReadonlyArray<ThreadEventBody>): Translated => ({ ...nothing, bodies })
+const emitting = (bodies: ReadonlyArray<ThreadEvent.ThreadEventBody>): Translated => ({ ...nothing, bodies })
 
 const draftPartOf = (block: typeof AssistantBlock.Type): Option.Option<DraftPart> => {
   if (isText(block)) return Option.some(DraftPart.Settled({ part: { type: "text", text: block.text } }))
@@ -177,7 +156,7 @@ const PendingReplies = {
   isOpen: (reply: PendingReply) => Array.some(reply.parts, isOpen)
 }
 
-const toolPart = (call: OpenCall, status: ToolStatus): MessagePart => ({
+const toolPart = (call: OpenCall, status: typeof MessagePart.ToolStatus.Type): MessagePart.MessagePart => ({
   type: "tool",
   toolCallId: call.toolCallId,
   tool: call.tool,
@@ -185,14 +164,14 @@ const toolPart = (call: OpenCall, status: ToolStatus): MessagePart => ({
   status
 })
 
-const settledPart = (status: (call: OpenCall) => ToolStatus) =>
+const settledPart = (status: (call: OpenCall) => typeof MessagePart.ToolStatus.Type) =>
   DraftPart.$match({
     Settled: ({ part }) => part,
     Open: ({ call }) => toolPart(call, status(call))
   })
 
-const settleReply = (frames: TurnFrames, reply: PendingReply, at: DateTime.Utc, aborted: boolean): ThreadEventBody =>
-  MessageSettled.make({
+const settleReply = (frames: TurnFrames, reply: PendingReply, at: DateTime.Utc, aborted: boolean): ThreadEvent.ThreadEventBody =>
+  Conversation.MessageSettled.make({
     message: {
       id: reply.id,
       parentId: reply.parentId,
@@ -204,16 +183,16 @@ const settleReply = (frames: TurnFrames, reply: PendingReply, at: DateTime.Utc, 
     }
   })
 
-const dropPreview = (frames: TurnFrames, apiId: MessageId | undefined): readonly [TurnFrames, ReadonlyArray<ThreadEventBody>] => {
+const dropPreview = (frames: TurnFrames, apiId: Ids.MessageId | undefined): readonly [TurnFrames, ReadonlyArray<ThreadEvent.ThreadEventBody>] => {
   if (apiId === undefined || !Array.contains(frames.previews, apiId)) return [frames, []]
 
   return [
     { ...frames, previews: Array.filter(frames.previews, (id) => id !== apiId) },
-    [PreviewDropped.make({ messageIds: [apiId], reason: "superseded" })]
+    [Run.PreviewDropped.make({ messageIds: [apiId], reason: "superseded" })]
   ]
 }
 
-const steerTaken = (frames: TurnFrames, frame: AssistantFrame, at: DateTime.Utc): readonly [TurnFrames, ReadonlyArray<ThreadEventBody>] => {
+const steerTaken = (frames: TurnFrames, frame: AssistantFrame, at: DateTime.Utc): readonly [TurnFrames, ReadonlyArray<ThreadEvent.ThreadEventBody>] => {
   const steer = Option.flatMap(Option.fromNullishOr(frame.user_message_uuid), (id) =>
     Option.map(Record.get(frames.steers, id), (draft) => ({ id, draft })))
 
@@ -221,7 +200,7 @@ const steerTaken = (frames: TurnFrames, frame: AssistantFrame, at: DateTime.Utc)
     onNone: () => [frames, []],
     onSome: ({ id, draft }) => [
       { ...frames, chainEnd: id, steers: Record.remove(frames.steers, id), settled: Array.append(frames.settled, id) },
-      [MessageSettled.make({
+      [Conversation.MessageSettled.make({
         message: {
           id,
           parentId: frames.chainEnd,
@@ -258,7 +237,7 @@ const replyOf = (frames: TurnFrames, frame: AssistantFrame, at: DateTime.Utc): r
   ]
 }
 
-const statusOfResult = (result: typeof ToolResultBlock.Type): ToolStatus =>
+const statusOfResult = (result: typeof ToolResultBlock.Type): typeof MessagePart.ToolStatus.Type =>
   result.is_error === true ? Failed.make({ error: result.content ?? null }) : Succeeded.make({ result: result.content ?? null })
 
 const withResult = (results: ReadonlyArray<typeof ToolResultBlock.Type>) =>
@@ -283,7 +262,7 @@ const onUser = (frames: TurnFrames, frame: UserFrame, at: DateTime.Utc): readonl
   ]
 }
 
-const limitOf = (subtype: string): Option.Option<typeof LimitKind.Type> =>
+const limitOf = (subtype: string): Option.Option<typeof Run.LimitKind.Type> =>
   Match.value(subtype).pipe(
     Match.when("error_max_turns", () => Option.some("modelSteps" as const)),
     Match.when("error_max_budget_usd", () => Option.some("budget" as const)),
@@ -296,7 +275,7 @@ const failureOf = (frame: ResultFrame) =>
     () => "The agent stopped with an error."
   )
 
-const outcomeOf = (frame: ResultFrame): TurnOutcome => {
+const outcomeOf = (frame: ResultFrame): Run.TurnOutcome => {
   if (!frame.is_error) return CompletedOutcome.make({})
 
   return Option.match(limitOf(frame.subtype), {
@@ -305,7 +284,7 @@ const outcomeOf = (frame: ResultFrame): TurnOutcome => {
   })
 }
 
-const usageOf = (frame: ResultFrame): Option.Option<Usage> =>
+const usageOf = (frame: ResultFrame): Option.Option<Usage.Usage> =>
   Option.map(Option.fromNullishOr(frame.usage), (usage) => ({
     inputTokens: Math.max(0, Math.round(usage.input_tokens)),
     outputTokens: Math.max(0, Math.round(usage.output_tokens)),
@@ -329,14 +308,14 @@ const translate = (frames: TurnFrames, frame: SdkFrame, at: DateTime.Utc): reado
         Match.discriminatorsExhaustive("type")({
           message_start: ({ message }): readonly [TurnFrames, Translated] => [
             { ...frames, previews: Array.append(frames.previews, message.id) },
-            emitting([PreviewStarted.make({ messageId: message.id, turnId: frames.turnId, parentId: frames.chainEnd, author: assistantAuthor })])
+            emitting([Run.PreviewStarted.make({ messageId: message.id, turnId: frames.turnId, parentId: frames.chainEnd, author: assistantAuthor })])
           ],
           content_block_delta: ({ index, delta }): readonly [TurnFrames, Translated] =>
             Option.match(Array.last(frames.previews), {
               onNone: () => [frames, nothing],
               onSome: (messageId) => [
                 frames,
-                emitting([PreviewStreamed.make({
+                emitting([Run.PreviewStreamed.make({
                   messageId,
                   part: Response.makePart("text-delta", { id: `${index}`, delta: delta.text })
                 })])
@@ -359,7 +338,7 @@ const translate = (frames: TurnFrames, frame: SdkFrame, at: DateTime.Utc): reado
     result: (result) => onResult(frames, result, at)
   })
 
-const authorOf = (initiator: Initiator): Author =>
+const authorOf = (initiator: Actor.Initiator): Message.Author =>
   Match.valueTags(initiator, {
     Person: ({ userId }) => PersonAuthor.make({ userId }),
     Agent: ({ agentId }) => AgentAuthor.make({ agentId }),
@@ -371,7 +350,7 @@ const authorOf = (initiator: Initiator): Author =>
   })
 
 export const TurnTranslator = {
-  start: (turn: { readonly turnId: TurnId; readonly chainEnd: MessageId | null; readonly steers: Record<MessageId, SteerDraft> }): TurnFrames => ({
+  start: (turn: { readonly turnId: Ids.TurnId; readonly chainEnd: Ids.MessageId | null; readonly steers: Record<Ids.MessageId, SteerDraft> }): TurnFrames => ({
     turnId: turn.turnId,
     chainEnd: turn.chainEnd,
     previews: [],

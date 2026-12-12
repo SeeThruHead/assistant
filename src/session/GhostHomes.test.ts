@@ -1,11 +1,11 @@
+import { ThreadId } from "../protocol/index.ts"
 import { BunServices } from "@effect/platform-bun"
 import { assert, describe, it } from "@effect/vitest"
 import { Context, Effect, Exit, FileSystem, Layer, Path, Redacted, Scope } from "effect"
 import { AssistantConfig } from "../config/AssistantConfig.ts"
-import { GhostThreadId } from "../protocol/ChatProtocol.ts"
 import { GhostHomes } from "./GhostHomes.ts"
 
-const ghost = GhostThreadId.make("ghost_6f1f3c52-55b8-4d3c-9d0a-0b8f3f6f8c01")
+const ghost = ThreadId.GhostThreadId.make("ghost_6f1f3c52-55b8-4d3c-9d0a-0b8f3f6f8c01")
 
 const configIn = (root: string) =>
   Layer.succeed(

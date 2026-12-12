@@ -1,16 +1,16 @@
+import { Actor, Ids, MessagePart, Rpcs, Run } from "../protocol/index.ts"
 import { assert, describe, it } from "@effect/vitest"
 import { Array, DateTime, Option } from "effect"
-import { ClientMessageId, Initiator, MessageId, QueueEdit, type QueueItem, UserPart } from "../protocol/ChatProtocol.ts"
 import { QueueEdits } from "./QueueEdits.ts"
 
-const [TextPart] = UserPart.members
+const [TextPart] = MessagePart.UserPart.members
 
-const [, , , , , , SystemInitiator] = Initiator.members
+const [, , , , , , SystemInitiator] = Actor.Initiator.members
 
-const [, , Move, SendNow] = QueueEdit.members
+const [, , Move, SendNow] = Rpcs.QueueEdit.members
 
-const item = (n: number): QueueItem => ({
-  id: ClientMessageId.make(`6f1f3c52-55b8-4d3c-9d0a-${n.toString().padStart(12, "0")}`),
+const item = (n: number): Run.QueueItem => ({
+  id: Ids.ClientMessageId.make(`6f1f3c52-55b8-4d3c-9d0a-${n.toString().padStart(12, "0")}`),
   parts: [TextPart.make({ type: "text", text: `item ${n}` })],
   settings: {},
   enqueuedAt: DateTime.makeUnsafe(0),
@@ -20,7 +20,7 @@ const item = (n: number): QueueItem => ({
 
 const queue = [item(1), item(2), item(3)]
 
-const ids = (items: ReadonlyArray<QueueItem>) => Array.map(items, (queued) => queued.id)
+const ids = (items: ReadonlyArray<Run.QueueItem>) => Array.map(items, (queued) => queued.id)
 
 describe("QueueEdits", () => {
   it("moves an item to a new position and keeps the rest in order", () => {
@@ -37,6 +37,6 @@ describe("QueueEdits", () => {
   })
 
   it("finds nothing to edit for an id that is not queued", () => {
-    assert.isTrue(Option.isNone(QueueEdits.apply(queue, Move.make({ id: MessageId.make("elsewhere"), toIndex: 0 }))))
+    assert.isTrue(Option.isNone(QueueEdits.apply(queue, Move.make({ id: Ids.MessageId.make("elsewhere"), toIndex: 0 }))))
   })
 })

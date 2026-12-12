@@ -1,9 +1,9 @@
+import { ThreadId } from "../protocol/index.ts"
 import { Context, Effect, FileSystem, Layer, Path, type Scope } from "effect"
 import { AssistantConfig } from "../config/AssistantConfig.ts"
-import type { GhostThreadId } from "../protocol/ChatProtocol.ts"
 
 export class GhostHomes extends Context.Service<GhostHomes, {
-  home(ghost: GhostThreadId): Effect.Effect<{ readonly CLAUDE_CONFIG_DIR: string }, never, Scope.Scope>
+  home(ghost: ThreadId.GhostThreadId): Effect.Effect<{ readonly CLAUDE_CONFIG_DIR: string }, never, Scope.Scope>
 }>()("sth-pocket/assistant/session/GhostHomes") {
   static readonly layer = Layer.effect(
     GhostHomes,
@@ -28,7 +28,7 @@ export class GhostHomes extends Context.Service<GhostHomes, {
           Effect.catch((error) => Effect.logWarning("Could not delete a ghost thread's home", error))
         )
 
-      const home = (ghost: GhostThreadId) => {
+      const home = (ghost: ThreadId.GhostThreadId) => {
         const directory = path.join(config.ghostHomesDirectory, ghost)
 
         return Effect.acquireRelease(create(directory), () => discard(directory))

@@ -1,8 +1,8 @@
+import { Ids, MessagePart, ThreadId } from "../protocol/index.ts"
 import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { AssistantConfig } from "../config/AssistantConfig.ts"
 import type { SessionId } from "../conversation/Conversation.ts"
-import { ClientMessageId, type ThreadId, UserPart } from "../protocol/ChatProtocol.ts"
 import { SessionRequests } from "../session/SessionRequests.ts"
 import { SessionStart } from "../session/SessionStart.ts"
 import { ThreadSessions } from "../session/ThreadSessions.ts"
@@ -13,9 +13,9 @@ export class AgentFailed extends Schema.TaggedError<AgentFailed>()("AgentFailed"
   message: Schema.String
 }) {}
 
-const decodeClientMessageId = Schema.decodeUnknownEffect(ClientMessageId)
+const decodeClientMessageId = Schema.decodeUnknownEffect(Ids.ClientMessageId)
 
-const [TextPart] = UserPart.members
+const [TextPart] = MessagePart.UserPart.members
 
 const startFrom = (session: Option.Option<SessionId>) =>
   Option.match(session, {
@@ -25,7 +25,7 @@ const startFrom = (session: Option.Option<SessionId>) =>
 
 export class Agent extends Context.Service<Agent, {
   answer(request: {
-    readonly threadId: ThreadId
+    readonly threadId: ThreadId.ThreadId
     readonly prompt: string
     readonly session: Option.Option<SessionId>
   }): Stream.Stream<AgentEvent, AgentFailed>

@@ -1,7 +1,7 @@
+import { Ids, ThreadId } from "../protocol/index.ts"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { SessionId } from "../conversation/Conversation.ts"
-import { type GhostThreadId, MessageId, ThreadId } from "../protocol/ChatProtocol.ts"
 import { type Anchor, TranscriptUuid } from "./Thread.ts"
 import { ThreadStorage } from "./ThreadStorage.ts"
 
@@ -11,7 +11,7 @@ export class MessageAnchorsError extends Schema.TaggedError<MessageAnchorsError>
 
 const anchorsFailed = (cause: unknown) => new MessageAnchorsError({ cause })
 
-const MessageOfThread = Schema.Struct({ threadId: ThreadId, messageId: MessageId })
+const MessageOfThread = Schema.Struct({ threadId: ThreadId.ThreadId, messageId: Ids.MessageId })
 
 const statements = Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
@@ -24,7 +24,7 @@ const statements = Effect.gen(function*() {
           WHERE thread_id = ${threadId} AND message_id = ${messageId}`
   })
 
-  const upsert = (anchored: { readonly threadId: ThreadId; readonly messageId: MessageId; readonly anchor: Anchor }) =>
+  const upsert = (anchored: { readonly threadId: ThreadId.ThreadId; readonly messageId: Ids.MessageId; readonly anchor: Anchor }) =>
     sql`INSERT INTO message_anchors ${
       sql.insert({
         thread_id: anchored.threadId,
@@ -36,32 +36,32 @@ const statements = Effect.gen(function*() {
         session_id = excluded.session_id,
         transcript_uuid = excluded.transcript_uuid`
 
-  const deleteThread = (threadId: ThreadId) => sql`DELETE FROM message_anchors WHERE thread_id = ${threadId}`
+  const deleteThread = (threadId: ThreadId.ThreadId) => sql`DELETE FROM message_anchors WHERE thread_id = ${threadId}`
 
   return { withTransaction: sql.withTransaction, anchorRow, upsert, deleteThread }
 })
 
 export class MessageAnchors extends Context.Service<MessageAnchors, {
   record(anchored: {
-    readonly threadId: ThreadId
-    readonly messageIds: ReadonlyArray<MessageId>
+    readonly threadId: ThreadId.ThreadId
+    readonly messageIds: ReadonlyArray<Ids.MessageId>
     readonly anchor: Anchor
   }): Effect.Effect<void, MessageAnchorsError>
-  anchorOf(message: { readonly threadId: ThreadId; readonly messageId: MessageId }): Effect.Effect<
+  anchorOf(message: { readonly threadId: ThreadId.ThreadId; readonly messageId: Ids.MessageId }): Effect.Effect<
     Option.Option<Anchor>,
     MessageAnchorsError
   >
-  forget(threadId: GhostThreadId): Effect.Effect<void, MessageAnchorsError>
+  forget(threadId: ThreadId.GhostThreadId): Effect.Effect<void, MessageAnchorsError>
 }>()("sth-pocket/assistant/thread/MessageAnchors") {
   static readonly layer = Layer.effect(
     MessageAnchors,
     Effect.gen(function*() {
       const stores = yield* ThreadStorage.build(statements)
 
-      const storeOf = (threadId: ThreadId) => ThreadStorage.storeOf(threadId, stores)
+      const storeOf = (threadId: ThreadId.ThreadId) => ThreadStorage.storeOf(threadId, stores)
 
       const record = Effect.fn("MessageAnchors.record")(
-        function*(anchored: { readonly threadId: ThreadId; readonly messageIds: ReadonlyArray<MessageId>; readonly anchor: Anchor }) {
+        function*(anchored: { readonly threadId: ThreadId.ThreadId; readonly messageIds: ReadonlyArray<Ids.MessageId>; readonly anchor: Anchor }) {
           const store = storeOf(anchored.threadId)
 
           yield* store.withTransaction(Effect.forEach(
@@ -83,7 +83,7 @@ export class MessageAnchors extends Context.Service<MessageAnchors, {
       )
 
       const forget = Effect.fn("MessageAnchors.forget")(
-        function*(threadId: GhostThreadId) {
+        function*(threadId: ThreadId.GhostThreadId) {
           yield* stores.volatile.deleteThread(threadId)
         },
         Effect.mapError(anchorsFailed)

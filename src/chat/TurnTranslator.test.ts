@@ -1,15 +1,15 @@
+import { Conversation, Ids, MessagePart, Run } from "../protocol/index.ts"
 import { assert, describe, it } from "@effect/vitest"
 import { Array, DateTime, Option, Schema } from "effect"
-import { MessageId, MessageSettled, ToolCallId, ToolStatus, TurnId, TurnOutcome } from "../protocol/ChatProtocol.ts"
 import { type Translated, type TurnFrames, TurnTranslator } from "./TurnTranslator.ts"
 
 const at = DateTime.makeUnsafe(0)
 
-const isSettled = Schema.is(MessageSettled)
+const isSettled = Schema.is(Conversation.MessageSettled)
 
-const [Succeeded, , , Interrupted] = ToolStatus.members
+const [Succeeded, , , Interrupted] = MessagePart.ToolStatus.members
 
-const [, , , LimitReached] = TurnOutcome.members
+const [, , , LimitReached] = Run.TurnOutcome.members
 
 const toolCall = (uuid: string) => ({
   type: "assistant",
@@ -32,7 +32,7 @@ const outOfSteps = { type: "result", subtype: "error_max_turns", is_error: true 
 type Run = { readonly frames: TurnFrames; readonly outputs: ReadonlyArray<Translated> }
 
 const run = (raws: ReadonlyArray<unknown>): Run =>
-  Array.reduce(raws, { frames: TurnTranslator.start({ turnId: TurnId.make("turn-1"), chainEnd: null, steers: {} }), outputs: [] }, (ran: Run, raw) => {
+  Array.reduce(raws, { frames: TurnTranslator.start({ turnId: Ids.TurnId.make("turn-1"), chainEnd: null, steers: {} }), outputs: [] }, (ran: Run, raw) => {
     const [frames, translated] = TurnTranslator.step(ran.frames, raw, at)
 
     return { frames, outputs: Array.append(ran.outputs, translated) }
@@ -49,12 +49,12 @@ describe("TurnTranslator", () => {
     assert.deepStrictEqual(settledMessages(Array.take(outputs, 1)), [])
     assert.deepStrictEqual(settled?.parts[1], {
       type: "tool",
-      toolCallId: ToolCallId.make("call-1"),
+      toolCallId: Ids.ToolCallId.make("call-1"),
       tool: { name: "Bash", presentation: "shell" },
       params: { command: "ls" },
       status: Succeeded.make({ result: "a.txt" })
     })
-    assert.deepStrictEqual(frames.settled, [MessageId.make("entry-1")])
+    assert.deepStrictEqual(frames.settled, [Ids.MessageId.make("entry-1")])
   })
 
   it("settles a reply still waiting on a tool as aborted when the turn ends, and maps the step limit", () => {
@@ -65,7 +65,7 @@ describe("TurnTranslator", () => {
     assert.isTrue(settled?.aborted)
     assert.deepStrictEqual(settled?.parts[1], {
       type: "tool",
-      toolCallId: ToolCallId.make("call-1"),
+      toolCallId: Ids.ToolCallId.make("call-1"),
       tool: { name: "Bash", presentation: "shell" },
       params: { command: "ls" },
       status: Interrupted.make({})

@@ -1,8 +1,8 @@
+import { Ids, ThreadId } from "../protocol/index.ts"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Layer, Option } from "effect"
 import { databaseLayer } from "../AssistantLive.ts"
 import { SessionId } from "../conversation/Conversation.ts"
-import { GhostThreadId, MessageId, PersistentThreadId } from "../protocol/ChatProtocol.ts"
 import { MessageAnchors } from "./MessageAnchors.ts"
 import { TranscriptUuid } from "./Thread.ts"
 import { ThreadStorage } from "./ThreadStorage.ts"
@@ -12,13 +12,13 @@ const anchors = MessageAnchors.layer.pipe(
   Layer.provide(databaseLayer(":memory:"))
 )
 
-const prompt = MessageId.make("2b0f9a8e-3c41-4f7a-9d55-7e1c6a0b9f10")
+const prompt = Ids.MessageId.make("2b0f9a8e-3c41-4f7a-9d55-7e1c6a0b9f10")
 
-const reply = MessageId.make("entry-2")
+const reply = Ids.MessageId.make("entry-2")
 
-const threadId = PersistentThreadId.make("thread-a")
+const threadId = ThreadId.PersistentThreadId.make("thread-a")
 
-const ghost = GhostThreadId.make("ghost_6f1f3c52-55b8-4d3c-9d0a-0b8f3f6f8c01")
+const ghost = ThreadId.GhostThreadId.make("ghost_6f1f3c52-55b8-4d3c-9d0a-0b8f3f6f8c01")
 
 const anchorAt = (entry: string) => ({ session: SessionId.make("session-1"), entry: TranscriptUuid.make(entry) })
 

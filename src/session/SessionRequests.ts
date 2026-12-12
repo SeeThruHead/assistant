@@ -1,11 +1,11 @@
+import { Ids, ThreadId } from "../protocol/index.ts"
 import { Effect, Schema } from "effect"
-import { AgentId, ThreadId, ToolCallId } from "../protocol/ChatProtocol.ts"
 
 export const PermissionRequest = Schema.Struct({
-  threadId: ThreadId,
+  threadId: ThreadId.ThreadId,
   toolName: Schema.NonEmptyString,
-  toolCallId: ToolCallId,
-  agentId: Schema.optional(AgentId),
+  toolCallId: Ids.ToolCallId,
+  agentId: Schema.optional(Ids.AgentId),
   input: Schema.Record(Schema.String, Schema.Json),
   title: Schema.optional(Schema.String),
   displayName: Schema.optional(Schema.String),
@@ -26,7 +26,7 @@ export const PermissionDecision = Schema.TaggedUnion({
 export type PermissionDecision = typeof PermissionDecision.Type
 
 export const ElicitationRequest = Schema.Struct({
-  threadId: ThreadId,
+  threadId: ThreadId.ThreadId,
   serverName: Schema.String,
   message: Schema.String,
   mode: Schema.optional(Schema.Literals(["form", "url"])),

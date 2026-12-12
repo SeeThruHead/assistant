@@ -1,9 +1,9 @@
+import { Ids, MessagePart, ThreadId } from "../protocol/index.ts"
 import { assert, describe, it } from "@effect/vitest"
 import { Array, Context, Deferred, Effect, Fiber, Layer, Option, Queue, type Scope, Stream } from "effect"
 import type { ClaudeSdk } from "../agent/ClaudeSdk.ts"
 import { FakeClaudeSdk, sdkMessages } from "../agent/FakeClaudeSdk.ts"
 import { SessionId } from "../conversation/Conversation.ts"
-import { ClientMessageId, PersistentThreadId, UserPart } from "../protocol/ChatProtocol.ts"
 import { TranscriptUuid } from "../thread/Thread.ts"
 import { type PermissionRequest, PermissionDecision } from "./SessionRequests.ts"
 import { SessionStart } from "./SessionStart.ts"
@@ -12,19 +12,19 @@ import { ThreadSessions } from "./ThreadSessions.ts"
 const test = <A, E>(name: string, body: () => Effect.Effect<A, E, FakeClaudeSdk | ClaudeSdk | Scope.Scope>) =>
   it.effect(name, () => body().pipe(Effect.provide(FakeClaudeSdk.layer)))
 
-const threadId = PersistentThreadId.make("thread-1")
+const threadId = ThreadId.PersistentThreadId.make("thread-1")
 
-const firstMessage = ClientMessageId.make("6f1f3c52-55b8-4d3c-9d0a-0b8f3f6f8c01")
+const firstMessage = Ids.ClientMessageId.make("6f1f3c52-55b8-4d3c-9d0a-0b8f3f6f8c01")
 
-const secondMessage = ClientMessageId.make("6f1f3c52-55b8-4d3c-9d0a-0b8f3f6f8c03")
+const secondMessage = Ids.ClientMessageId.make("6f1f3c52-55b8-4d3c-9d0a-0b8f3f6f8c03")
 
-const steeredMessage = ClientMessageId.make("6f1f3c52-55b8-4d3c-9d0a-0b8f3f6f8c02")
+const steeredMessage = Ids.ClientMessageId.make("6f1f3c52-55b8-4d3c-9d0a-0b8f3f6f8c02")
 
 const anchor = { session: SessionId.make("session-1"), entry: TranscriptUuid.make("entry-7") }
 
-const [TextPart] = UserPart.members
+const [TextPart] = MessagePart.UserPart.members
 
-const saying = (message: ClientMessageId, text: string) => ({ message, parts: [TextPart.make({ type: "text", text })] as const })
+const saying = (message: typeof Ids.ClientMessageId.Type, text: string) => ({ message, parts: [TextPart.make({ type: "text", text })] as const })
 
 const refusing = {
   permission: () => Effect.succeed(PermissionDecision.cases.Deny.make({ message: "no", interrupt: false })),
