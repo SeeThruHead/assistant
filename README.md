@@ -47,7 +47,9 @@ can be changed with `STH_POCKET_ASSISTANT_MODEL`, the router with `STH_MCP_ROUTE
 - `PocketLink` is the `AgentRpcs` adapter. It holds a `Connect` stream open (reconnecting every 5 seconds
   when it drops), answers each turn delivery with `Assistant.ask`, streams the parts back as answer chunks and
   acknowledges the delivery only after the answer ends, so an unfinished one is delivered again. A reply to
-  a view is asked as a new turn and answered with a new message. Message ids, view ids and chunk keys are
+  a view, or an approve or deny on a tool call, is asked as a new turn and answered with a new message in
+  the thread it came from; a topic thread's turns run in that thread's own Claude session (keyed by the
+  thread id), so threads do not share context with the main conversation. Message ids, view ids and chunk keys are
   derived from the turn id, so resending after a crash is applied once by the server.
 - `Schedules.messages` go to the server through `OpenMessage` with a push; the morning brief's key is its
   job and day, so it is sent once even if the send is retried.
@@ -59,16 +61,22 @@ The router's bearer token is read at start with `sth-bao get shared/mcp-router/p
 (`mcpServersDelivery: "initialize"`), so it is never on a command line, in an environment variable, a log
 or the repo.
 
-## Auth
+## Auth and always-on
 
-Development used **the local Claude Code login** on STHDEV (the OAuth credentials in
-`~/.claude/.credentials.json`; `ANTHROPIC_API_KEY` was not set). The SDK picks that up on its own.
+The always-on assistant on STHDEV runs on **this machine's Claude Code login** (the OAuth credentials in
+`~/.claude/.credentials.json`; `ANTHROPIC_API_KEY` is not set). The SDK picks that up on its own, so the
+service has to run as the user who is logged in to Claude Code, and it stops answering if that login
+expires or is logged out. Switching to an API key later means setting `ANTHROPIC_API_KEY` in the unit's
+environment (from OpenBao), nothing else.
 
-An always-on deployment needs:
+It runs as the systemd user unit `sth-pocket-assistant.service` beside `sth-pocket-server.service`
+(`deploy/systemd/`), both installed by `scripts/install-services.sh`: restart on failure, logs in the journal
+(`journalctl --user -u sth-pocket-assistant -f`), state under `~/.local/share/sth-pocket/`. The install script
+mints the agent token into `~/.config/sth-pocket/assistant-token` if it is missing. The units point at the
+checkout the script was run from; rerun it from `~/code/sth-pocket` after a merge.
 
-- An Anthropic API key in `ANTHROPIC_API_KEY` for the service (stored in OpenBao and passed through the
-  service unit's environment). A Claude subscription login is meant for personal interactive use; check
-  current terms before running an always-on agent on it.
+It also needs:
+
 - An OpenBao identity on the host so `sth-bao` can read `shared/mcp-router/password` at start.
 - `bwrap` (bubblewrap) installed, or code mode refuses to start its sandbox.
 - A supervisor (a systemd user unit running `bun run start`) and a backup of `assistant.sqlite`. The SDK's

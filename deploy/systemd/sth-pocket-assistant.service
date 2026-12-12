@@ -1,0 +1,17 @@
+[Unit]
+Description=sth-pocket assistant: the Claude Agent SDK assistant, connected to the pocket server as the agent assistant
+After=sth-pocket-server.service network-online.target
+Wants=sth-pocket-server.service network-online.target
+
+[Service]
+WorkingDirectory=@REPO@/apps/assistant
+ExecStart=%h/.proto/shims/bun run src/main.ts
+Environment=PATH=%h/.proto/shims:%h/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin
+Environment=STH_POCKET_ASSISTANT_HOME=%h/.local/share/sth-pocket/assistant
+Environment=POCKET_URL=ws://127.0.0.1:8795
+Environment=POCKET_AGENT_TOKEN_FILE=%h/.config/sth-pocket/assistant-token
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
