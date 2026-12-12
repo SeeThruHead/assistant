@@ -10,8 +10,9 @@ import { AssistantConfig } from "./config/AssistantConfig.ts"
 import { ConversationLog, conversationLogMigrations } from "./conversation/ConversationLog.ts"
 import { ThreadSessions } from "./session/ThreadSessions.ts"
 import { threadStorageMigrations } from "./thread/ThreadStorage.ts"
+import { toolGrantsMigrations } from "./tools/ToolGrants.ts"
 
-const migrations = { ...conversationLogMigrations, ...threadStorageMigrations }
+const migrations = { ...conversationLogMigrations, ...threadStorageMigrations, ...toolGrantsMigrations }
 
 export const databaseLayer = (filename: string) =>
   SqliteMigrator.layer({ loader: Migrator.fromRecord(migrations) }).pipe(
