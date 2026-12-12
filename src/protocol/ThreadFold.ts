@@ -101,11 +101,10 @@ const pathWithin = (state: ConversationState, leaf: MessageId | null, steps: num
 const settle = (state: ConversationState, entry: MessageEntry): ConversationState => {
   if (Record.has(state.retracted, entry.message.id)) return state
 
-  return {
-    ...state,
-    messages: Record.set(state.messages, entry.message.id, entry),
-    activeLeaf: entry.message.parentId === state.activeLeaf ? entry.message.id : state.activeLeaf
-  }
+  const settled = { ...state, messages: Record.set(state.messages, entry.message.id, entry) }
+  const leaf = entry.message.parentId === state.activeLeaf ? entry.message.id : state.activeLeaf
+
+  return { ...settled, activeLeaf: nearestVisible(settled, leaf) }
 }
 
 const retractOne = (state: ConversationState, id: MessageId): ConversationState =>
