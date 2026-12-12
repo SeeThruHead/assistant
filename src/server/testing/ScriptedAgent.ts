@@ -2,7 +2,7 @@ import { Ids, Requests, type Run, type ThreadId, type ThreadState } from "@chat-
 import type { ScriptedAgent as ContractAgent } from "@chat-primitives/core/protocol/testing"
 import { Duration, Effect, HashMap, Option, Queue, Record, Ref, Schedule } from "effect"
 import type { ScriptedSession } from "./ScriptedSdk.ts"
-import type { ChatClient, ServerUnderTest } from "./ServerUnderTest.ts"
+import type { ServerUnderTest } from "./ServerUnderTest.ts"
 
 export type Agent = ContractAgent
 
@@ -61,11 +61,11 @@ const assistantFrame = (reply: { readonly messageId: string; readonly text: stri
 
 const success = { type: "result", subtype: "success", is_error: false, result: "done", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } }
 
-export const make = Effect.fnUntraced(function*(input: { readonly server: ServerUnderTest["Service"]; readonly client: ChatClient }) {
+export const make = Effect.fnUntraced(function*(input: { readonly server: ServerUnderTest["Service"] }) {
   const scope = yield* Effect.scope
   const previews = yield* Ref.make(HashMap.empty<ThreadId.ThreadId, Preview>())
 
-  const snapshot = (threadId: ThreadId.ThreadId) => Effect.orDie(input.client.snapshot({ threadId }))
+  const { snapshot } = input.server
 
   const openTurn = (threadId: ThreadId.ThreadId) => until(Effect.map(snapshot(threadId), (state) => Option.fromNullishOr(state.run.openTurn)))
 

@@ -10,9 +10,9 @@ const harness = (serialization: "json" | "ndjson") =>
     Effect.gen(function*() {
       const server = yield* ServerUnderTest
       const client = yield* server.connect(serialization)
-      const agent = yield* ScriptedAgent.make({ server, client })
+      const agent = yield* ScriptedAgent.make({ server })
 
-      return ContractHarness.of({ client, agent, restart: server.restart })
+      return ContractHarness.of({ client, agent, restart: server.restart, reconnect: server.connect(serialization) })
     })
   ).pipe(Layer.provide(ServerUnderTest.layer))
 

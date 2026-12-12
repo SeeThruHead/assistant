@@ -60,7 +60,7 @@ const journey = <A, E>(name: string, body: (input: { readonly server: ServerUnde
     Effect.gen(function*() {
       const server = yield* ServerUnderTest
       const client = yield* server.connect("json")
-      const agent = yield* ScriptedAgent.make({ server, client })
+      const agent = yield* ScriptedAgent.make({ server })
 
       yield* client.createThread({ commandId: command(0), threadId })
       yield* body({ server, client, agent })
@@ -146,8 +146,9 @@ describe("chat server journeys over a real socket and SQLite file", () => {
       yield* server.restart
       yield* agent.finishTurn(threadId)
 
-      const state = yield* client.snapshot({ threadId })
-      const log = yield* logOf(client)
+      const afterRestart = yield* server.connect("json")
+      const state = yield* afterRestart.snapshot({ threadId })
+      const log = yield* logOf(afterRestart)
       const started = Array.flatMap(log, (event) => (Schema.is(Run.TurnStarted)(event.body) ? [event.body.answers] : []))
 
       assert.isTrue(Schema.is(Steered)(steered.disposition))
