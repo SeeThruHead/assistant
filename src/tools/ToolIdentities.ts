@@ -1,4 +1,4 @@
-import { MessagePart } from "../protocol/index.ts"
+import { MessagePart } from "@chat-primitives/core/protocol"
 import { Option, Record, Schema } from "effect"
 import { ShowView } from "../agent/ShowView.ts"
 

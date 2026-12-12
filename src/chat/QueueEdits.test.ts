@@ -1,4 +1,4 @@
-import { Actor, Ids, MessagePart, Rpcs, Run } from "../protocol/index.ts"
+import { Actor, Ids, MessagePart, Rpcs, Run } from "@chat-primitives/core/protocol"
 import { assert, describe, it } from "@effect/vitest"
 import { Array, DateTime, Option } from "effect"
 import { QueueEdits } from "./QueueEdits.ts"

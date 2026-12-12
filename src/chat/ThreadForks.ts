@@ -1,4 +1,4 @@
-import { Conversation, type Ids, type MessagePart, ThreadMeta, type ThreadEvent, type ThreadId, type ThreadState } from "../protocol/index.ts"
+import { Conversation, type Ids, type MessagePart, ThreadMeta, type ThreadEvent, type ThreadId, type ThreadState } from "@chat-primitives/core/protocol"
 import { Array } from "effect"
 
 const defaultSettings: ThreadMeta.ThreadSettings = { values: {}, privacyFloor: "any", redaction: "off" }

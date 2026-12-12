@@ -1,4 +1,4 @@
-import { Actor, Conversation, Ids, Message, MessagePart, Requests, Run, ThreadEvent, ThreadState } from "../protocol/index.ts"
+import { Actor, Conversation, Ids, Message, MessagePart, Requests, Run, ThreadEvent, ThreadState } from "@chat-primitives/core/protocol"
 import { Array, type DateTime, Match, Option, Record, Schema } from "effect"
 import type { SteerDraft } from "./TurnTranslator.ts"
 import { TurnTranslator } from "./TurnTranslator.ts"

@@ -1,4 +1,4 @@
-import { Ids, MessagePart, ThreadId } from "../protocol/index.ts"
+import { Ids, MessagePart, ThreadId } from "@chat-primitives/core/protocol"
 import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { AssistantConfig } from "../config/AssistantConfig.ts"

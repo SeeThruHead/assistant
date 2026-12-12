@@ -1,4 +1,4 @@
-import { Ids, MessagePart, ProtocolError, ThreadId } from "../protocol/index.ts"
+import { Ids, MessagePart, ProtocolError, ThreadId } from "@chat-primitives/core/protocol"
 import { createHash } from "node:crypto"
 import { Array, Context, Effect, Layer, Number, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"

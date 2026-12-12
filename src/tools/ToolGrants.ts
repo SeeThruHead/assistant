@@ -1,4 +1,4 @@
-import { Grants, type Ids, MessagePart, ThreadId } from "../protocol/index.ts"
+import { Grants, type Ids, MessagePart, ThreadId } from "@chat-primitives/core/protocol"
 import { Array, Clock, Context, Effect, Layer, Match, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { ToolIdentities } from "./ToolIdentities.ts"

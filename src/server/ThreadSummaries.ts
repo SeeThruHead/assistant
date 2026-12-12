@@ -1,4 +1,4 @@
-import { Conversation, Ids, Message, MessagePart, Requests, ThreadList, type ThreadId, ThreadState } from "../protocol/index.ts"
+import { Conversation, Ids, Message, MessagePart, Requests, ThreadList, type ThreadId, ThreadState } from "@chat-primitives/core/protocol"
 import { Array, DateTime, Option, Order, Record, Schema } from "effect"
 
 export const ListState = Schema.Struct({

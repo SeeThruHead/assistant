@@ -1,4 +1,4 @@
-import { Actor, Ids, Run, ThreadEvent, ThreadId, ThreadState } from "../protocol/index.ts"
+import { Actor, Ids, Run, ThreadEvent, ThreadId, ThreadState } from "@chat-primitives/core/protocol"
 import { assert, describe, it } from "@effect/vitest"
 import { Array, DateTime, Deferred, Effect, Fiber, Layer, Option, Schema, Stream } from "effect"
 import { databaseLayer } from "../AssistantLive.ts"

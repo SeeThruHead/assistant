@@ -1,4 +1,4 @@
-import { type Ids, ThreadList, ThreadMeta, type ThreadEvent, type ThreadState } from "../protocol/index.ts"
+import { type Ids, ThreadList, ThreadMeta, type ThreadEvent, type ThreadState } from "@chat-primitives/core/protocol"
 import { Array, type DateTime } from "effect"
 
 const [Done, Shared] = ThreadList.ThreadActionResult.members

@@ -14,7 +14,7 @@ import {
   ThreadList,
   ThreadMeta,
   ThreadState
-} from "../protocol/index.ts"
+} from "@chat-primitives/core/protocol"
 import {
   Array,
   Cause,

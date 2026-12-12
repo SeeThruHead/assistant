@@ -1,4 +1,4 @@
-import { Actor, Apps, Conversation, Ids, Message, MessagePart, ProtocolError, Requests, Rpcs, Run, ThreadEvent, ThreadId, ThreadList, ThreadMeta } from "../protocol/index.ts"
+import { Actor, Apps, Conversation, Ids, Message, MessagePart, ProtocolError, Requests, Rpcs, Run, ThreadEvent, ThreadId, ThreadList, ThreadMeta } from "@chat-primitives/core/protocol"
 import { assert, describe, it } from "@effect/vitest"
 import { Array, Context, DateTime, Deferred, Effect, Fiber, Layer, Option, Redacted, Ref, Schema, type Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"

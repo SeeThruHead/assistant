@@ -1,4 +1,4 @@
-import { type Ids, MessagePart, type ThreadState } from "../protocol/index.ts"
+import { type Ids, MessagePart, type ThreadState } from "@chat-primitives/core/protocol"
 import { Array, Option, Record, Schema } from "effect"
 
 type McpAppPart = typeof MessagePart.McpAppPart.Type

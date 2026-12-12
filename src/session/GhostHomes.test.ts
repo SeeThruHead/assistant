@@ -1,4 +1,4 @@
-import { ThreadId } from "../protocol/index.ts"
+import { ThreadId } from "@chat-primitives/core/protocol"
 import { BunServices } from "@effect/platform-bun"
 import { assert, describe, it } from "@effect/vitest"
 import { Context, Effect, Exit, FileSystem, Layer, Path, Redacted, Scope } from "effect"

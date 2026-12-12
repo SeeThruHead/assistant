@@ -1,4 +1,4 @@
-import { ThreadId } from "../protocol/index.ts"
+import { ThreadId } from "@chat-primitives/core/protocol"
 import { Cause, Context, Duration, Effect, Layer, Queue, RcMap, Result, Stream } from "effect"
 import { AnswerPart } from "../answer/AnswerPart.ts"
 import { Agent } from "../agent/Agent.ts"

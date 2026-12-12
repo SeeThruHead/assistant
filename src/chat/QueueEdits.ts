@@ -1,4 +1,4 @@
-import { Ids, Rpcs, Run } from "../protocol/index.ts"
+import { Ids, Rpcs, Run } from "@chat-primitives/core/protocol"
 import { Array, Match, Option } from "effect"
 
 export type EditedQueue = {

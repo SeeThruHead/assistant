@@ -1,4 +1,4 @@
-import { Ids } from "../protocol/index.ts"
+import { Ids } from "@chat-primitives/core/protocol"
 import type { Options } from "@anthropic-ai/claude-agent-sdk"
 import { Schema } from "effect"
 import { SessionId } from "../conversation/Conversation.ts"

@@ -1,4 +1,4 @@
-import { Ids, Requests } from "../protocol/index.ts"
+import { Ids, Requests } from "@chat-primitives/core/protocol"
 import { Array, type DateTime, Match, Option, Record, Schema } from "effect"
 import { ElicitationDecision, type ElicitationRequest } from "../session/SessionRequests.ts"
 

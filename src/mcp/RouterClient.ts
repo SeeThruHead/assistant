@@ -1,4 +1,4 @@
-import { Apps } from "../protocol/index.ts"
+import { Apps } from "@chat-primitives/core/protocol"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
 import { Context, Effect, Layer, Option, Redacted, Schema, SynchronizedRef } from "effect"

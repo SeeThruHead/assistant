@@ -6,6 +6,7 @@
       "name": "@sth-pocket/assistant",
       "dependencies": {
         "@anthropic-ai/claude-agent-sdk": "0.3.346",
+        "@chat-primitives/core": "0.2.0",
         "@effect/platform-bun": "4.2.1",
         "@effect/sql-sqlite-bun": "4.2.1",
         "@modelcontextprotocol/sdk": "1.32.2",
@@ -47,6 +48,8 @@
     "@anthropic-ai/sdk": ["@anthropic-ai/sdk@1.20.0", "", { "dependencies": { "@opentelemetry/api": "^1.4.1", "json-schema-to-ts": "^3.1.1", "standardwebhooks": ">=1.0.0 <1.4.0" }, "peerDependencies": { "zod": "^3.25.0 || ^4.0.0" }, "optionalPeers": ["zod"], "bin": { "anthropic-ai-sdk": "bin/cli" } }, "sha512-+PVwSJ2XXWG53wqqq0Wqr2s45t3Pk3vqAFvHLuAEJbjyw0kCZwwJcvBZZ8QGRUWv+5D2yn3T9N2rCUBTnoWESA=="],
 
     "@babel/runtime": ["@babel/runtime@7.29.19", "", {}, "sha512-+JezpAGYSxs8/Yd+4fNxF/LkLzqd/YXn6RGpTsU4peX1EhXkUUYJ/A4fgEDh74BRCaznV/1jaN7ovUS+xN/Hbg=="],
+
+    "@chat-primitives/core": ["@chat-primitives/core@0.2.0", "https://gitea.sthloc.vip/api/packages/sth/npm/%40chat-primitives%2Fcore/-/0.2.0/core-0.2.0.tgz", { "peerDependencies": { "effect": "~4.2.1" } }, "sha512-cbEb72Ls3kh/A4lzssfYkVfQ9QuUIoJvsoprTvlwftWlf7jgbZAbM1/wYspe39N3TmRVT6dWoH+uYFTiqyzvoQ=="],
 
     "@effect/platform-bun": ["@effect/platform-bun@4.2.1", "", { "dependencies": { "@effect/platform-node-shared": "4.2.1" }, "peerDependencies": { "effect": "^4.2.1" } }, "sha512-Qlb5gRX487De7gpTTcBkpBhkLqbX2LLF9PXkXDXu1Ayz6FQ7pmWc6396aa/6tGbf1rcOl5ETlprzsGQXMOflMw=="],
 

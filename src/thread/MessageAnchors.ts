@@ -1,4 +1,4 @@
-import { Ids, ThreadId } from "../protocol/index.ts"
+import { Ids, ThreadId } from "@chat-primitives/core/protocol"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { SessionId } from "../conversation/Conversation.ts"

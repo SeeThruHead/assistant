@@ -1,4 +1,4 @@
-import { ThreadId } from "../protocol/index.ts"
+import { ThreadId } from "@chat-primitives/core/protocol"
 import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-bun"
 import { Context, Effect, Layer } from "effect"
 import { Migrator, SqlClient } from "effect/sql"

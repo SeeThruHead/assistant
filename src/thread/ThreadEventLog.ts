@@ -1,4 +1,4 @@
-import { Actor, Ids, ProtocolError, ThreadEvent, ThreadId, ThreadState } from "../protocol/index.ts"
+import { Actor, Ids, ProtocolError, ThreadEvent, ThreadId, ThreadState } from "@chat-primitives/core/protocol"
 import { Array, Clock, Context, DateTime, Effect, Layer, Match, Option, PubSub, Record, Schema, Semaphore, Stream } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { ThreadStorage } from "./ThreadStorage.ts"

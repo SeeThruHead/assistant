@@ -1,4 +1,4 @@
-import { Requests, Run, type ThreadEvent, type ThreadState } from "../protocol/index.ts"
+import { Requests, Run, type ThreadEvent, type ThreadState } from "@chat-primitives/core/protocol"
 import { Array, Option, Record } from "effect"
 
 const [, InterruptedOutcome] = Run.TurnOutcome.members

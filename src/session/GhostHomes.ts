@@ -1,4 +1,4 @@
-import { ThreadId } from "../protocol/index.ts"
+import { ThreadId } from "@chat-primitives/core/protocol"
 import { Context, Effect, FileSystem, Layer, Path, type Scope } from "effect"
 import { AssistantConfig } from "../config/AssistantConfig.ts"
 

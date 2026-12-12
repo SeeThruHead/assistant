@@ -1,4 +1,4 @@
-import { Conversation, Ids, MessagePart, Run } from "../protocol/index.ts"
+import { Conversation, Ids, MessagePart, Run } from "@chat-primitives/core/protocol"
 import { assert, describe, it } from "@effect/vitest"
 import { Array, DateTime, Option, Schema } from "effect"
 import { type Translated, type TurnFrames, TurnTranslator } from "./TurnTranslator.ts"

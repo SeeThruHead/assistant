@@ -1,4 +1,4 @@
-import { Actor, Ids, ProtocolError, Rpcs, Settings, ThreadId, type ThreadState } from "../protocol/index.ts"
+import { Actor, Ids, ProtocolError, Rpcs, Settings, ThreadId, type ThreadState } from "@chat-primitives/core/protocol"
 import { Effect, Option, Stream } from "effect"
 import { AppParts } from "../chat/AppParts.ts"
 import { ChatServerInfo } from "../chat/ChatServerInfo.ts"

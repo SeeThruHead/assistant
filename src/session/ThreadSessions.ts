@@ -1,4 +1,4 @@
-import { Ids, MessagePart, ThreadId } from "../protocol/index.ts"
+import { Ids, MessagePart, ThreadId } from "@chat-primitives/core/protocol"
 import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import {
   Array,

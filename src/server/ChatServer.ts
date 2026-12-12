@@ -1,4 +1,4 @@
-import { Ids, Rpcs } from "../protocol/index.ts"
+import { Ids, Rpcs } from "@chat-primitives/core/protocol"
 import { BunHttpServer } from "@effect/platform-bun"
 import { timingSafeEqual } from "node:crypto"
 import { Effect, Layer, Option, Redacted, Schema } from "effect"

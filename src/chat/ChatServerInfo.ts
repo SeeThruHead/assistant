@@ -1,4 +1,4 @@
-import type { ServerInfo } from "../protocol/index.ts"
+import type { ServerInfo } from "@chat-primitives/core/protocol"
 
 export const ChatServerInfo: ServerInfo.ServerInfo = {
   protocol: "chat-primitives/2",

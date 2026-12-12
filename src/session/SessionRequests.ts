@@ -1,4 +1,4 @@
-import { Ids, ThreadId } from "../protocol/index.ts"
+import { Ids, ThreadId } from "@chat-primitives/core/protocol"
 import { Effect, Schema } from "effect"
 
 export const PermissionRequest = Schema.Struct({

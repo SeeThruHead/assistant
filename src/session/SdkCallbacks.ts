@@ -1,4 +1,4 @@
-import { ThreadId } from "../protocol/index.ts"
+import { ThreadId } from "@chat-primitives/core/protocol"
 import type { CanUseTool, ElicitationResult, OnElicitation, PermissionResult } from "@anthropic-ai/claude-agent-sdk"
 import { Array, type Context, Effect, Exit, Schema } from "effect"
 import {

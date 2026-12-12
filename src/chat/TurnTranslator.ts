@@ -1,4 +1,4 @@
-import { Actor, Conversation, Ids, Message, MessagePart, Run, ThreadEvent, Usage } from "../protocol/index.ts"
+import { Actor, Conversation, Ids, Message, MessagePart, Run, ThreadEvent, Usage } from "@chat-primitives/core/protocol"
 import { Array, Data, type DateTime, Match, Option, Predicate, Record, Schema } from "effect"
 import { Response } from "effect/ai"
 import { ToolIdentities } from "../tools/ToolIdentities.ts"

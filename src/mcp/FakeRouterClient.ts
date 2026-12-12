@@ -1,4 +1,4 @@
-import { Apps } from "../protocol/index.ts"
+import { Apps } from "@chat-primitives/core/protocol"
 import { Array, Context, Effect, HashMap, Layer, Option, Ref, type Schema } from "effect"
 import { RouterClient, RouterClientError, type ToolDefinition } from "./RouterClient.ts"
 

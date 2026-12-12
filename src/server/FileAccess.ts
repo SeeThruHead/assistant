@@ -1,4 +1,4 @@
-import { type Ids } from "../protocol/index.ts"
+import { type Ids } from "@chat-primitives/core/protocol"
 import { createHmac, timingSafeEqual } from "node:crypto"
 import { Context, DateTime, Duration, Effect, Layer, Option, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"

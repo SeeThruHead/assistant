@@ -1,4 +1,4 @@
-import { Ids, MessagePart, ThreadId } from "../protocol/index.ts"
+import { Ids, MessagePart, ThreadId } from "@chat-primitives/core/protocol"
 import { assert, describe, it } from "@effect/vitest"
 import { Array, Context, Deferred, Effect, Fiber, Layer, Option, Queue, type Scope, Stream } from "effect"
 import type { ClaudeSdk } from "../agent/ClaudeSdk.ts"

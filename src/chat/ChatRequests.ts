@@ -1,4 +1,4 @@
-import { Grants, Ids, MessagePart, Requests, Settings, ThreadId } from "../protocol/index.ts"
+import { Grants, Ids, MessagePart, Requests, Settings, ThreadId } from "@chat-primitives/core/protocol"
 import { type DateTime, Match, Option, Schema } from "effect"
 import { PermissionDecision, type PermissionRequest } from "../session/SessionRequests.ts"
 
