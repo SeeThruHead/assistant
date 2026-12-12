@@ -1,7 +1,9 @@
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { SessionId } from "../conversation/Conversation.ts"
-import { type Anchor, MessageId, type ThreadId, TranscriptUuid } from "./Thread.ts"
+import { type GhostThreadId, MessageId, ThreadId } from "../protocol/ChatProtocol.ts"
+import { type Anchor, TranscriptUuid } from "./Thread.ts"
+import { ThreadStorage } from "./ThreadStorage.ts"
 
 export class MessageAnchorsError extends Schema.TaggedError<MessageAnchorsError>()("MessageAnchorsError", {
   cause: Schema.Defect()
@@ -9,67 +11,85 @@ export class MessageAnchorsError extends Schema.TaggedError<MessageAnchorsError>
 
 const anchorsFailed = (cause: unknown) => new MessageAnchorsError({ cause })
 
-export const messageAnchorsMigrations = {
-  "0003_create_message_anchors": Effect.gen(function*() {
-    const sql = yield* SqlClient.SqlClient
+const MessageOfThread = Schema.Struct({ threadId: ThreadId, messageId: MessageId })
 
-    yield* sql`
-      CREATE TABLE message_anchors (
-        message_id TEXT PRIMARY KEY,
-        thread_id TEXT NOT NULL,
-        session_id TEXT NOT NULL,
-        transcript_uuid TEXT NOT NULL
-      )
-    `
+const statements = Effect.gen(function*() {
+  const sql = yield* SqlClient.SqlClient
+
+  const anchorRow = SqlSchema.findOneOption({
+    Request: MessageOfThread,
+    Result: Schema.Struct({ session_id: SessionId, transcript_uuid: TranscriptUuid }),
+    execute: ({ threadId, messageId }) =>
+      sql`SELECT session_id, transcript_uuid FROM message_anchors
+          WHERE thread_id = ${threadId} AND message_id = ${messageId}`
   })
-}
+
+  const upsert = (anchored: { readonly threadId: ThreadId; readonly messageId: MessageId; readonly anchor: Anchor }) =>
+    sql`INSERT INTO message_anchors ${
+      sql.insert({
+        thread_id: anchored.threadId,
+        message_id: anchored.messageId,
+        session_id: anchored.anchor.session,
+        transcript_uuid: anchored.anchor.entry
+      })
+    } ON CONFLICT (thread_id, message_id) DO UPDATE SET
+        session_id = excluded.session_id,
+        transcript_uuid = excluded.transcript_uuid`
+
+  const deleteThread = (threadId: ThreadId) => sql`DELETE FROM message_anchors WHERE thread_id = ${threadId}`
+
+  return { withTransaction: sql.withTransaction, anchorRow, upsert, deleteThread }
+})
 
 export class MessageAnchors extends Context.Service<MessageAnchors, {
   record(anchored: {
-    readonly message: MessageId
-    readonly thread: ThreadId
+    readonly threadId: ThreadId
+    readonly messageIds: ReadonlyArray<MessageId>
     readonly anchor: Anchor
   }): Effect.Effect<void, MessageAnchorsError>
-  anchorOf(message: MessageId): Effect.Effect<Option.Option<Anchor>, MessageAnchorsError>
+  anchorOf(message: { readonly threadId: ThreadId; readonly messageId: MessageId }): Effect.Effect<
+    Option.Option<Anchor>,
+    MessageAnchorsError
+  >
+  forget(threadId: GhostThreadId): Effect.Effect<void, MessageAnchorsError>
 }>()("sth-pocket/assistant/thread/MessageAnchors") {
   static readonly layer = Layer.effect(
     MessageAnchors,
     Effect.gen(function*() {
-      const sql = yield* SqlClient.SqlClient
+      const stores = yield* ThreadStorage.build(statements)
 
-      const anchorRow = SqlSchema.findOneOption({
-        Request: MessageId,
-        Result: Schema.Struct({ session_id: SessionId, transcript_uuid: TranscriptUuid }),
-        execute: (message) =>
-          sql`SELECT session_id, transcript_uuid FROM message_anchors WHERE message_id = ${message}`
-      })
+      const storeOf = (threadId: ThreadId) => ThreadStorage.storeOf(threadId, stores)
 
       const record = Effect.fn("MessageAnchors.record")(
-        function*(anchored: { readonly message: MessageId; readonly thread: ThreadId; readonly anchor: Anchor }) {
-          yield* sql`INSERT INTO message_anchors ${
-            sql.insert({
-              message_id: anchored.message,
-              thread_id: anchored.thread,
-              session_id: anchored.anchor.session,
-              transcript_uuid: anchored.anchor.entry
-            })
-          } ON CONFLICT (message_id) DO UPDATE SET
-              session_id = excluded.session_id,
-              transcript_uuid = excluded.transcript_uuid`
+        function*(anchored: { readonly threadId: ThreadId; readonly messageIds: ReadonlyArray<MessageId>; readonly anchor: Anchor }) {
+          const store = storeOf(anchored.threadId)
+
+          yield* store.withTransaction(Effect.forEach(
+            anchored.messageIds,
+            (messageId) => store.upsert({ threadId: anchored.threadId, messageId, anchor: anchored.anchor }),
+            { discard: true }
+          ))
         },
         Effect.mapError(anchorsFailed)
       )
 
       const anchorOf = Effect.fn("MessageAnchors.anchorOf")(
-        function*(message: MessageId) {
-          const row = yield* anchorRow(message)
+        function*(message: typeof MessageOfThread.Type) {
+          const row = yield* storeOf(message.threadId).anchorRow(message)
 
           return Option.map(row, ({ session_id, transcript_uuid }) => ({ session: session_id, entry: transcript_uuid }))
         },
         Effect.mapError(anchorsFailed)
       )
 
-      return MessageAnchors.of({ record, anchorOf })
+      const forget = Effect.fn("MessageAnchors.forget")(
+        function*(threadId: GhostThreadId) {
+          yield* stores.volatile.deleteThread(threadId)
+        },
+        Effect.mapError(anchorsFailed)
+      )
+
+      return MessageAnchors.of({ record, anchorOf, forget })
     })
   )
 }

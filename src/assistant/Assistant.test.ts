@@ -13,7 +13,6 @@ import { ConversationId, SessionId, TurnId } from "../conversation/Conversation.
 import { ConversationEvent } from "../conversation/ConversationEvent.ts"
 import { ConversationLog } from "../conversation/ConversationLog.ts"
 import { TurnHistory } from "../conversation/TurnHistory.ts"
-import { SessionRequests } from "../session/SessionRequests.ts"
 import { ThreadSessions } from "../session/ThreadSessions.ts"
 import { Assistant } from "./Assistant.ts"
 
@@ -34,8 +33,7 @@ const sharedServices = Layer.mergeAll(ConversationLog.layer, FakeClaudeSdk.layer
 
 const assistantLayer = Assistant.layer.pipe(
   Layer.provide(Agent.layer),
-  Layer.provide([ThreadSessions.layer, SecureRandom.layerWebCrypto]),
-  Layer.provide(SessionRequests.refuseAll)
+  Layer.provide([ThreadSessions.layer, SecureRandom.layerWebCrypto])
 )
 
 const test = <E>(
@@ -120,9 +118,36 @@ describe("Assistant", () => {
         headers: { Authorization: "Bearer router-secret" }
       })
       assert.strictEqual(request?.options.mcpServersDelivery, "initialize")
-      assert.strictEqual(request?.options.permissionMode, "dontAsk")
+      assert.strictEqual(request?.options.permissionMode, "default")
+      assert.notInclude(request?.options.allowedTools ?? [], "mcp__router")
       assert.strictEqual(request?.options.model, "claude-opus-5-5")
       assert.isUndefined(request?.options.resume)
+    }))
+
+  test("lets router calls through canUseTool with no one to ask, and refuses anything else", () =>
+    Effect.gen(function*() {
+      const sdk = yield* FakeClaudeSdk
+      const assistant = yield* startAssistant
+
+      yield* sdk.reply([Stream.fromIterable(budgetAnswer)])
+      yield* ask(assistant, { id: "t1", text: "hello" })
+
+      const [request] = yield* sdk.requests
+      const canUseTool = yield* Effect.fromNullishOr(request?.options.canUseTool)
+      const decisionFor = (toolName: string) =>
+        Effect.promise(() =>
+          canUseTool(toolName, { tool: "budget/GetMonth" }, {
+            signal: new AbortController().signal,
+            toolUseID: "call-9",
+            requestId: "request-9"
+          })
+        )
+
+      const routerCall = yield* decisionFor("mcp__router__call_tool")
+      const webFetch = yield* decisionFor("WebFetch")
+
+      assert.deepStrictEqual(routerCall, { behavior: "allow" })
+      assert.strictEqual(webFetch?.behavior, "deny")
     }))
 
   test("sends the conversation's next turn into the SDK session that is already open", () =>

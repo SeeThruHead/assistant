@@ -1,21 +1,12 @@
-import type {
-  CanUseTool,
-  ElicitationResult,
-  OnElicitation,
-  PermissionResult,
-  PermissionUpdate
-} from "@anthropic-ai/claude-agent-sdk"
+import type { CanUseTool, ElicitationResult, OnElicitation, PermissionResult } from "@anthropic-ai/claude-agent-sdk"
 import { Array, type Context, Effect, Exit, Schema } from "effect"
-import type { ThreadId } from "../thread/Thread.ts"
+import type { ThreadId } from "../protocol/ChatProtocol.ts"
 import {
   ElicitationDecision,
   ElicitationRequest,
   PermissionDecision,
-  PermissionRequest,
-  type SessionRequests
+  PermissionRequest
 } from "./SessionRequests.ts"
-
-type Requests = SessionRequests["Service"]
 
 type PermissionPrompt = Parameters<CanUseTool>[2]
 
@@ -32,16 +23,11 @@ const withdrawnElicitation: ElicitationResult = { action: "cancel" }
 const offersAlwaysAllow = (prompt: PermissionPrompt) =>
   Array.isArrayNonEmpty(prompt.suggestions ?? []) && prompt.suppressAlwaysAllowRule !== true
 
-const permissionResult = (suggestions: Array<PermissionUpdate> | undefined) => (decision: PermissionDecision): PermissionResult =>
+const permissionResult = (decision: PermissionDecision): PermissionResult =>
   PermissionDecision.match(decision, {
-    AllowOnce: ({ updatedInput }): PermissionResult => ({
+    Allow: ({ updatedInput }): PermissionResult => ({
       behavior: "allow",
       ...(updatedInput === undefined ? {} : { updatedInput })
-    }),
-    AllowAlways: ({ updatedInput }): PermissionResult => ({
-      behavior: "allow",
-      ...(updatedInput === undefined ? {} : { updatedInput }),
-      ...(suggestions === undefined ? {} : { updatedPermissions: suggestions })
     }),
     Deny: ({ message, interrupt }): PermissionResult => ({ behavior: "deny", message, interrupt })
   })
@@ -58,17 +44,21 @@ const settled = <A>(withdrawn: A) => (exit: Exit.Exit<A>): A =>
 
 export const SdkCallbacks = {
   of: (bridge: {
-    readonly thread: ThreadId
-    readonly requests: Requests
+    readonly threadId: ThreadId
+    readonly requests: {
+      permission(request: PermissionRequest): Effect.Effect<PermissionDecision>
+      elicitation(request: ElicitationRequest): Effect.Effect<ElicitationDecision>
+    }
     readonly context: Context.Context<never>
   }): { readonly canUseTool: CanUseTool; readonly onElicitation: OnElicitation } => {
     const run = Effect.runPromiseExitWith(bridge.context)
 
     const askPermission = Effect.fnUntraced(function*(toolName: string, input: Record<string, unknown>, prompt: PermissionPrompt) {
       const request = yield* decodePermission({
-        thread: bridge.thread,
+        threadId: bridge.threadId,
         toolName,
-        toolUseId: prompt.toolUseID,
+        toolCallId: prompt.toolUseID,
+        agentId: prompt.agentID,
         input,
         title: prompt.title,
         displayName: prompt.displayName,
@@ -81,11 +71,11 @@ export const SdkCallbacks = {
 
       const decision = yield* bridge.requests.permission(request)
 
-      return permissionResult(prompt.suggestions)(decision)
+      return permissionResult(decision)
     }, Effect.catchTag("SchemaError", (error) => Effect.as(Effect.logWarning("Unreadable permission request", error), unreadablePermission)))
 
     const askElicitation = Effect.fnUntraced(function*(request: Parameters<OnElicitation>[0]) {
-      const decoded = yield* decodeElicitation({ ...request, thread: bridge.thread })
+      const decoded = yield* decodeElicitation({ ...request, threadId: bridge.threadId })
 
       const decision = yield* bridge.requests.elicitation(decoded)
 

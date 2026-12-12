@@ -8,12 +8,10 @@ import { ClaudeSdk } from "./agent/ClaudeSdk.ts"
 import { Assistant } from "./assistant/Assistant.ts"
 import { AssistantConfig } from "./config/AssistantConfig.ts"
 import { ConversationLog, conversationLogMigrations } from "./conversation/ConversationLog.ts"
-import { SessionRequests } from "./session/SessionRequests.ts"
 import { ThreadSessions } from "./session/ThreadSessions.ts"
-import { messageAnchorsMigrations } from "./thread/MessageAnchors.ts"
-import { threadEventLogMigrations } from "./thread/ThreadEventLog.ts"
+import { threadStorageMigrations } from "./thread/ThreadStorage.ts"
 
-const migrations = { ...conversationLogMigrations, ...threadEventLogMigrations, ...messageAnchorsMigrations }
+const migrations = { ...conversationLogMigrations, ...threadStorageMigrations }
 
 export const databaseLayer = (filename: string) =>
   SqliteMigrator.layer({ loader: Migrator.fromRecord(migrations) }).pipe(
@@ -34,6 +32,6 @@ const infrastructure = database.pipe(
 export const AssistantLive = Assistant.layer.pipe(
   Layer.provide([Agent.layer, ConversationLog.layer]),
   Layer.provide([ThreadSessions.layer, SecureRandom.layerWebCrypto]),
-  Layer.provide([ClaudeSdk.layer, SessionRequests.refuseAll]),
+  Layer.provide(ClaudeSdk.layer),
   Layer.provideMerge(infrastructure)
 )

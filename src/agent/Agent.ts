@@ -1,22 +1,21 @@
-import type { Options } from "@anthropic-ai/claude-agent-sdk"
-import { Context, Effect, Layer, Option, Redacted, Schema, Stream } from "effect"
+import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { AssistantConfig } from "../config/AssistantConfig.ts"
 import type { SessionId } from "../conversation/Conversation.ts"
+import { ClientMessageId, type ThreadId, UserPart } from "../protocol/ChatProtocol.ts"
+import { SessionRequests } from "../session/SessionRequests.ts"
 import { SessionStart } from "../session/SessionStart.ts"
 import { ThreadSessions } from "../session/ThreadSessions.ts"
-import { MessageId, type ThreadId } from "../thread/Thread.ts"
+import { AgentOptions } from "./AgentOptions.ts"
 import { type AgentEvent, SdkMessage } from "./SdkMessage.ts"
-import { ShowView } from "./ShowView.ts"
-import { systemPrompt } from "./systemPrompt.ts"
 
 export class AgentFailed extends Schema.TaggedError<AgentFailed>()("AgentFailed", {
   message: Schema.String
 }) {}
 
-const codeModeTools = ["Bash", "Read", "Write", "Edit", "Glob", "Grep"]
+const decodeClientMessageId = Schema.decodeUnknownEffect(ClientMessageId)
 
-const decodeMessageId = Schema.decodeUnknownEffect(MessageId)
+const [TextPart] = UserPart.members
 
 const startFrom = (session: Option.Option<SessionId>) =>
   Option.match(session, {
@@ -26,7 +25,7 @@ const startFrom = (session: Option.Option<SessionId>) =>
 
 export class Agent extends Context.Service<Agent, {
   answer(request: {
-    readonly thread: ThreadId
+    readonly threadId: ThreadId
     readonly prompt: string
     readonly session: Option.Option<SessionId>
   }): Stream.Stream<AgentEvent, AgentFailed>
@@ -38,38 +37,18 @@ export class Agent extends Context.Service<Agent, {
       const config = yield* AssistantConfig
       const random = yield* SecureRandom.SecureRandom
 
-      const sessionOptions = (): Options => ({
-        model: config.model,
-        systemPrompt,
-        cwd: config.workDirectory,
-        settingSources: [],
-        strictMcpConfig: true,
-        includePartialMessages: true,
-        tools: codeModeTools,
-        allowedTools: [...codeModeTools, "mcp__router", `mcp__${ShowView.serverName}`],
-        permissionMode: "dontAsk",
-        sandbox: { enabled: true, autoAllowBashIfSandboxed: true },
-        mcpServersDelivery: "initialize",
-        mcpServers: {
-          router: {
-            type: "http",
-            url: config.router.url,
-            headers: { Authorization: `Bearer ${Redacted.value(config.router.token)}` }
-          },
-          [ShowView.serverName]: ShowView.server()
-        }
-      })
-
       const turnFrames = Effect.fnUntraced(function*(request: AnswerRequest) {
         const session = yield* sessions.session({
-          thread: request.thread,
+          threadId: request.threadId,
           start: startFrom(request.session),
-          newSessionOptions: sessionOptions
+          newSessionOptions: () => AgentOptions.of(config),
+          environment: {},
+          requests: SessionRequests.unattended
         })
         const uuid = yield* random.uuidV4()
-        const message = yield* Effect.orDie(decodeMessageId(uuid))
+        const message = yield* Effect.orDie(decodeClientMessageId(uuid))
 
-        return session.turn({ message, text: request.prompt })
+        return session.turn({ message, parts: [TextPart.make({ type: "text", text: request.prompt })] })
       })
 
       const answer = (request: AnswerRequest) =>

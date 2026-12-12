@@ -1,10 +1,11 @@
-import { Context, Effect, Layer, Schema } from "effect"
-import { ThreadId } from "../thread/Thread.ts"
+import { Effect, Schema } from "effect"
+import { AgentId, ThreadId, ToolCallId } from "../protocol/ChatProtocol.ts"
 
 export const PermissionRequest = Schema.Struct({
-  thread: ThreadId,
-  toolName: Schema.String,
-  toolUseId: Schema.String,
+  threadId: ThreadId,
+  toolName: Schema.NonEmptyString,
+  toolCallId: ToolCallId,
+  agentId: Schema.optional(AgentId),
   input: Schema.Record(Schema.String, Schema.Json),
   title: Schema.optional(Schema.String),
   displayName: Schema.optional(Schema.String),
@@ -18,15 +19,14 @@ export const PermissionRequest = Schema.Struct({
 export type PermissionRequest = typeof PermissionRequest.Type
 
 export const PermissionDecision = Schema.TaggedUnion({
-  AllowOnce: { updatedInput: Schema.optional(Schema.Record(Schema.String, Schema.Json)) },
-  AllowAlways: { updatedInput: Schema.optional(Schema.Record(Schema.String, Schema.Json)) },
+  Allow: { updatedInput: Schema.optional(Schema.Record(Schema.String, Schema.Json)) },
   Deny: { message: Schema.String, interrupt: Schema.Boolean }
 })
 
 export type PermissionDecision = typeof PermissionDecision.Type
 
 export const ElicitationRequest = Schema.Struct({
-  thread: ThreadId,
+  threadId: ThreadId,
   serverName: Schema.String,
   message: Schema.String,
   mode: Schema.optional(Schema.Literals(["form", "url"])),
@@ -50,16 +50,16 @@ export const ElicitationDecision = Schema.TaggedUnion({
 
 export type ElicitationDecision = typeof ElicitationDecision.Type
 
-export class SessionRequests extends Context.Service<SessionRequests, {
-  permission(request: PermissionRequest): Effect.Effect<PermissionDecision>
-  elicitation(request: ElicitationRequest): Effect.Effect<ElicitationDecision>
-}>()("sth-pocket/assistant/session/SessionRequests") {
-  static readonly refuseAll = Layer.succeed(
-    SessionRequests,
-    SessionRequests.of({
-      permission: () =>
-        Effect.succeed(PermissionDecision.cases.Deny.make({ message: "No one is here to approve this.", interrupt: false })),
-      elicitation: () => Effect.succeed(ElicitationDecision.cases.Decline.make({}))
-    })
-  )
+const routerCall = "mcp__router__call_tool"
+
+const unattendedPermission = (request: PermissionRequest): PermissionDecision =>
+  request.toolName === routerCall
+    ? PermissionDecision.cases.Allow.make({})
+    : PermissionDecision.cases.Deny.make({ message: "No one is here to approve this.", interrupt: false })
+
+export const SessionRequests = {
+  unattended: {
+    permission: (request: PermissionRequest) => Effect.succeed(unattendedPermission(request)),
+    elicitation: (_: ElicitationRequest) => Effect.succeed(ElicitationDecision.cases.Decline.make({}))
+  }
 }

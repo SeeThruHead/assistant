@@ -1,5 +1,5 @@
 import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
-import { Array, Context, Effect, Layer, Option, Predicate, Ref, Stream } from "effect"
+import { Array, Context, Effect, Layer, Option, Predicate, Queue, Ref, Schema, Stream } from "effect"
 import { ClaudeSdk, ClaudeSdkError } from "./ClaudeSdk.ts"
 
 type SentPrompt = {
@@ -10,21 +10,32 @@ type SentPrompt = {
 
 type Reply = Stream.Stream<unknown, ClaudeSdkError>
 
-const textOf = (message: SDKUserMessage) => (Predicate.isString(message.message.content) ? message.message.content : "")
+const TextBlock = Schema.Struct({ type: Schema.Literal("text"), text: Schema.String })
+
+const textOf = (message: SDKUserMessage) =>
+  Predicate.isString(message.message.content)
+    ? message.message.content
+    : Array.join(Array.map(Array.filter(message.message.content, Schema.is(TextBlock)), (block) => block.text), "\n")
 
 export class FakeClaudeSdk extends Context.Service<FakeClaudeSdk, {
   readonly requests: Effect.Effect<ReadonlyArray<SentPrompt>>
   readonly opened: Effect.Effect<ReadonlyArray<Options>>
+  readonly environments: Effect.Effect<ReadonlyArray<Record<string, string>>>
   readonly steered: Effect.Effect<ReadonlyArray<SDKUserMessage>>
+  readonly interrupts: Effect.Effect<number>
   reply(replies: ReadonlyArray<Reply>): Effect.Effect<void>
+  emit(frames: ReadonlyArray<unknown>): Effect.Effect<void>
   stillQueuedOnInterrupt(uuids: ReadonlyArray<string>): Effect.Effect<void>
 }>()("sth-pocket/assistant/agent/FakeClaudeSdk") {
   static readonly layer = Layer.effectContext(Effect.gen(function*() {
     const requests = yield* Ref.make<ReadonlyArray<SentPrompt>>([])
     const opened = yield* Ref.make<ReadonlyArray<Options>>([])
+    const environments = yield* Ref.make<ReadonlyArray<Record<string, string>>>([])
     const steered = yield* Ref.make<ReadonlyArray<SDKUserMessage>>([])
+    const interrupts = yield* Ref.make(0)
     const replies = yield* Ref.make<ReadonlyArray<Reply>>([])
     const stillQueued = yield* Ref.make<ReadonlyArray<string>>([])
+    const unprompted = yield* Queue.unbounded<unknown>()
 
     const nextReply = Ref.modify(replies, (queued) => [Array.head(queued), Array.drop(queued, 1)] as const)
 
@@ -40,13 +51,18 @@ export class FakeClaudeSdk extends Context.Service<FakeClaudeSdk, {
     const open = Effect.fnUntraced(function*(request: {
       readonly input: Stream.Stream<SDKUserMessage>
       readonly options: Options
+      readonly environment: Record<string, string>
     }) {
       yield* Ref.update(opened, Array.append(request.options))
+      yield* Ref.update(environments, Array.append(request.environment))
 
       return {
-        output: request.input.pipe(Stream.flatMap(answer(request.options))),
+        output: Stream.merge(request.input.pipe(Stream.flatMap(answer(request.options))), Stream.fromQueue(unprompted)),
         streamInput: (messages: ReadonlyArray<SDKUserMessage>) => Ref.update(steered, Array.appendAll(messages)),
-        interrupt: Effect.map(Ref.get(stillQueued), (uuids) => ({ still_queued: Array.copy(uuids) }))
+        interrupt: Effect.andThen(
+          Ref.update(interrupts, (count) => count + 1),
+          Effect.map(Ref.get(stillQueued), (uuids) => ({ still_queued: Array.copy(uuids) }))
+        )
       }
     })
 
@@ -54,8 +70,11 @@ export class FakeClaudeSdk extends Context.Service<FakeClaudeSdk, {
       Context.add(FakeClaudeSdk, FakeClaudeSdk.of({
         requests: Ref.get(requests),
         opened: Ref.get(opened),
+        environments: Ref.get(environments),
         steered: Ref.get(steered),
+        interrupts: Ref.get(interrupts),
         reply: (more) => Ref.update(replies, Array.appendAll(more)),
+        emit: (frames) => Queue.offerAll(unprompted, frames).pipe(Effect.asVoid),
         stillQueuedOnInterrupt: (uuids) => Ref.set(stillQueued, uuids)
       }))
     )
