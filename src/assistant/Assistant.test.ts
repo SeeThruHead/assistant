@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
-import { Context, Effect, Layer, Redacted, type Scope, Stream } from "effect"
+import { ViewTree } from "@sth-pocket/protocol"
+import { Context, Effect, Layer, Redacted, Schema, type Scope, Stream } from "effect"
 import { Agent } from "../agent/Agent.ts"
 import { ClaudeSdkError } from "../agent/ClaudeSdk.ts"
 import { FakeClaudeSdk, sdkMessages } from "../agent/FakeClaudeSdk.ts"
@@ -42,8 +43,15 @@ const conversation = ConversationId.make("chat")
 const turn = (id: string, text: string) => ({ id: TurnId.make(id), text })
 
 const eatingOutView = {
-  title: "Eating out",
-  root: { _tag: "stack", children: [{ _tag: "keyValue", rows: [{ key: "Left", value: "$40" }] }] }
+  schemaVersion: 1,
+  root: {
+    _tag: "stack",
+    id: "eating-out",
+    fallback: "Eating out: $40 left",
+    axis: "vertical",
+    spacing: 8,
+    children: [{ _tag: "keyValue", id: "left", fallback: "Left: $40", rows: [{ key: "Left", value: "$40" }] }]
+  }
 }
 
 const budgetAnswer = [
@@ -79,12 +87,7 @@ describe("Assistant", () => {
           summary: "budget/GetMonth"
         }),
         AnswerPart.cases.ToolCallFinished.make({ callId: ToolCallId.make("call-1"), name: "router call_tool", status: "ok" }),
-        AnswerPart.cases.ViewShown.make({
-          view: {
-            title: "Eating out",
-            root: { _tag: "stack", children: [{ _tag: "keyValue", rows: [{ key: "Left", value: "$40" }] }] }
-          }
-        }),
+        AnswerPart.cases.ViewShown.make({ view: Schema.decodeUnknownSync(ViewTree.View)(eatingOutView) }),
         AnswerPart.cases.TextDelta.make({ text: "you have $40 left." })
       ])
 

@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
+import { Ids, ViewTree } from "@sth-pocket/protocol"
 import { Effect, Fiber, Layer, Option, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { AnswerPart } from "../answer/AnswerPart.ts"
@@ -6,7 +7,15 @@ import { Assistant } from "../assistant/Assistant.ts"
 import { Schedules } from "./Schedules.ts"
 
 const briefView = AnswerPart.cases.ViewShown.make({
-  view: { title: "Today", root: { _tag: "text", text: "Nothing on today." } }
+  view: {
+    schemaVersion: ViewTree.schemaVersion,
+    root: ViewTree.TextNode.make({
+      id: Ids.NodeId.make("today"),
+      fallback: "Nothing on today.",
+      text: "Nothing on today.",
+      style: "body"
+    })
+  }
 })
 
 const answeringAssistant = Layer.succeed(

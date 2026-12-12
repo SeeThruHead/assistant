@@ -1,9 +1,11 @@
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk"
 import { Result, Schema } from "effect"
 import { z } from "zod"
-import { View, viewJsonSchema } from "../view/View.ts"
+import { ViewTree } from "@sth-pocket/protocol"
 
-export const ShowViewInput = Schema.Struct({ view: Schema.toCodecJson(View) })
+const viewJsonSchema = Schema.toJsonSchemaDocument(ViewTree.View)
+
+export const ShowViewInput = Schema.Struct({ view: Schema.toCodecJson(ViewTree.View) })
 
 const decodeInput = Schema.decodeUnknownResult(ShowViewInput)
 
@@ -31,10 +33,12 @@ export const ShowView = {
           [
             "Show Shane a view on his phone instead of (or as well as) plain text.",
             "Use it whenever an answer has structure: numbers to compare, a list of places, a schedule, a chart, choices.",
-            "The view is a tree: a root node, usually a `stack` whose children are `text`, `markdown`, `chip`, `keyValue`,",
-            "`image`, `button`, `placeCard`, `placeList`, `map`, `followUps` or `chart` nodes, each tagged by `_tag`.",
-            "`followUps` are short replies Shane can tap to send as his next message.",
-            "Give every node a short `fallback` text for screens that cannot draw it. Keep spoken commentary out of the view."
+            "The view is `{ schemaVersion: 1, root }`. The root is usually a `stack` whose children are `heading`, `text`,",
+            "`markdown`, `chip`, `keyValue`, `image`, `button`, `placeCard`, `placeList`, `map`, `followUps` or `chart` nodes,",
+            "each tagged by `_tag`. Every node has an `id` unique within the view (short, stable, like `left-to-spend`)",
+            "and a short `fallback` text for screens that cannot draw it.",
+            "A button's `reply` action sends its value back to you as Shane's reply; `followUps` are short replies he can tap",
+            "to send as his next message. Keep spoken commentary out of the view."
           ].join(" "),
           { view: zodView },
           (input) =>

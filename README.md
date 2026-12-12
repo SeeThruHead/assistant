@@ -2,7 +2,8 @@
 
 Shane's always-on personal assistant: a long-running Effect v4 service around the Claude Agent SDK
 (`claude-opus-5-5`). It answers turns in conversations and streams back answer parts (text deltas, tool-call
-start and finish, views). sth-pocket on the phone is its face; the adapter to the pocket server comes later.
+start and finish, views). sth-pocket on the phone is its face, reached through the pocket server
+(`apps/server`) as the agent `assistant`.
 
 ## Run it
 
@@ -10,7 +11,7 @@ start and finish, views). sth-pocket on the phone is its face; the adapter to th
 bun install
 bun run ask "what's my budget left for eating out this month?"   # one turn, parts printed as they arrive
 bun run ask --conversation trip "and hotels near the Pantheon?"   # pick a conversation (default: cli)
-bun run start                                                    # the long-running service: schedules, resume
+bun run start                                                    # the service: pocket link, schedules, resume
 bun run test                                                     # vitest under Bun, SDK faked at query()
 bun run typecheck
 ```
@@ -18,6 +19,11 @@ bun run typecheck
 State lives in `~/.local/share/sth-pocket/assistant/` (override with `STH_POCKET_ASSISTANT_HOME`):
 `assistant.sqlite` (the conversation event log) and `work/` (code mode's sandboxed working folder). The model
 can be changed with `STH_POCKET_ASSISTANT_MODEL`, the router with `STH_MCP_ROUTER_URL`.
+
+`bun run start` connects to the pocket server at `POCKET_URL` (default `ws://127.0.0.1:8795`) as
+`POCKET_AGENT_ID` (default `assistant`), with the agent token read from `POCKET_AGENT_TOKEN_FILE` (default
+`~/.config/sth-pocket/assistant-token`, mode 600). Mint it on the server with
+`bun run token:new agent assistant` and write the printed token to that file.
 
 ## How it fits together
 
@@ -31,17 +37,20 @@ can be changed with `STH_POCKET_ASSISTANT_MODEL`, the router with `STH_MCP_ROUTE
   crash left unfinished (`Assistant.resumeUnfinished`).
 - Tools: the whole sth-mcp router as one Streamable HTTP MCP server (MuninnDB memory is its `muninn` server,
   vault `home`); code mode with the SDK's Bash, Read, Write, Edit, Glob and Grep inside a bubblewrap sandbox
-  in `work/`; and `show_view`, an in-process MCP tool whose input is the view tree in `src/view/View.ts`.
-  `show_view` calls become `ViewShown` parts. `View.ts` is the one module to swap for `packages/protocol`.
+  in `work/`; and `show_view`, an in-process MCP tool whose input is the protocol's view tree
+  (`ViewTree.View` from `packages/protocol`). `show_view` calls become `ViewShown` parts.
 - Settings, CLAUDE.md files and hooks on the machine are not loaded (`settingSources: []`), only the MCP
   servers given here (`strictMcpConfig`), and anything not on the allow list is refused (`dontAsk`).
 - `Schedules` runs proactive jobs on Effect `Schedule.cron`; the example is a morning brief at 07:30
   America/Toronto, answered as a view in the `morning-brief` conversation and published on
   `Schedules.messages` as a `MessageToShane`.
-- The seam for the pocket server: an `AgentRpcs` adapter calls `Assistant.ask` for each turn from the phone
-  and forwards the parts, and subscribes to `Schedules.messages` to push them. Until it exists, `main.ts`
-  only logs those messages (a message published with no subscriber is not kept; the adapter's outbox will
-  own delivery).
+- `PocketLink` is the `AgentRpcs` adapter. It holds a `Connect` stream open (reconnecting every 5 seconds
+  when it drops), answers each turn delivery with `Assistant.ask`, streams the parts back as answer chunks and
+  acknowledges the delivery only after the answer ends, so an unfinished one is delivered again. A reply to
+  a view is asked as a new turn and answered with a new message. Message ids, view ids and chunk keys are
+  derived from the turn id, so resending after a crash is applied once by the server.
+- `Schedules.messages` go to the server through `OpenMessage` with a push; the morning brief's key is its
+  job and day, so it is sent once even if the send is retried.
 
 ## Secrets
 
